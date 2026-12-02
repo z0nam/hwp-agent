@@ -217,6 +217,46 @@ def test_tall_figure_is_capped_to_the_page(tmp_path: Path) -> None:
     assert abs(h / w - 4.0) < 0.01
 
 
+def test_figure_tables_are_anchored_as_characters(tmp_path: Path) -> None:
+    """#136: the bundled template's reference table is treatAsChar=0; a figure that
+    copied it jumped alone to the next page at a page end (the following paragraph
+    stayed behind) and a tall one was drawn over the content above. Figure tables are
+    always anchored as characters, like the golden template and the house reports;
+    generated data tables keep the reference table's anchoring."""
+    _, out = _write(tmp_path)
+    figs = _figure_tables(out)
+    assert figs
+    for t in figs:
+        assert t.find(f"{{{_HP}}}pos").get("treatAsChar") == "1"
+    data = [
+        t for s in _sections(out) for t in s.iter(f"{{{_HP}}}tbl")
+        if t.get("numberingType") == "TABLE" and t.find(f"{{{_HP}}}caption") is not None
+    ]
+    assert [t.find(f"{{{_HP}}}pos").get("treatAsChar") for t in data] == ["0"]
+
+
+def _body_height(out: Path) -> int:
+    page = _sections(out)[0].find(f".//{{{_HP}}}pagePr")
+    m = page.find(f"{{{_HP}}}margin")
+    return int(page.get("height")) - sum(
+        int(m.get(k)) for k in ("top", "bottom", "header", "footer")
+    )
+
+
+def test_whole_figure_table_fits_the_page(tmp_path: Path) -> None:
+    """#136: a figure anchored as a character can't split, so the picture leaves room
+    for the caption and the 출처/주 rows — a tall picture with a long note shrinks
+    below the plain 80% cap, and the whole table fits the text area."""
+    note = "\n".join(f"주: 가상 설명 줄 {i}" for i in range(12))
+    md = f"![긴 그림](assets/b.png)\n{note}\n"
+    _, out = _write(tmp_path, md=md)
+    (t,) = _figure_tables(out)
+    body = _body_height(out)
+    pic_h = int(t.find(f".//{{{_HP}}}pic/{{{_HP}}}sz").get("height"))
+    assert pic_h < int(body * 0.8)
+    assert int(t.find(f"{{{_HP}}}sz").get("height")) <= body
+
+
 def test_table_numbering_unaffected_by_figures(tmp_path: Path) -> None:
     _, out = _write(tmp_path)
     tables = [

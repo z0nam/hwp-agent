@@ -2084,6 +2084,35 @@ def _figure_note_gap(tc) -> int:
     return gap
 
 
+#: room left under a figure table on its page (HWPUNIT, 5pt): the anchoring
+#: paragraph's own spacing and the layout-cache slack of the estimated heights
+_FIGURE_PAGE_SLACK = 500
+
+
+def _figure_max_height(page_h: int | None, tel) -> int | None:
+    """Tallest picture a figure table may hold so the **whole** table fits a page (#136).
+
+    A figure table is anchored as a character, so Hangul cannot split it: if the
+    picture plus its caption and 출처/주 rows is taller than the text area, it runs
+    off the page bottom. The picture gets at most 80% of the text height (the
+    long-standing cap) and never more than what the caption and the note rows leave
+    free. Call this after the caption and the note row are in place.
+    """
+    if not page_h:
+        return None
+    rows = tel.findall(f"{{{_HP}}}tr")
+    others = 0
+    for tr in rows[1:]:
+        others += max(
+            (int(c.get("height", "0") or 0)
+             for tc in tr.findall(f"{{{_HP}}}tc")
+             if (c := tc.find(f"{{{_HP}}}cellSz")) is not None),
+            default=0,
+        )
+    room = page_h - others - _caption_extent(tel) - _FIGURE_PAGE_SLACK
+    return max(min(int(page_h * 0.8), room), CHAR_W)
+
+
 def _build_figure(
     doc, section, fig: FigureBlock, *, base_dir: Path, cap_src, note_zone,
     body_style, body_para, body_char, ref_el, para_cache: dict,
@@ -2091,12 +2120,12 @@ def _build_figure(
 ):
     """Build *fig* as a 1-column, 2-row borderless table (issue #31).
 
-    Top cell: the picture, scaled to the text width with its aspect kept (capped at
-    80% of the page's text height, so a tall image still fits on one page), in a
+    Top cell: the picture, scaled to the text width with its aspect kept (capped by
+    :func:`_figure_max_height`, so the whole figure still fits on one page), in a
     centred margin-free paragraph. Bottom cell: the note lines, one paragraph each,
     in the reference table's note style. The image goes in as a **new** BinData
-    part (:func:`add_bin_image`); the table is anchored like generated tables (the
-    reference table's position) and takes a ``[그림 …]`` caption on top.
+    part (:func:`add_bin_image`); the table takes the reference table's position but
+    is always anchored as a character (#136), and takes a ``[그림 …]`` caption on top.
 
     A missing or unreadable image keeps the figure (number, caption, note) with a
     ``[그림 없음: path]`` placeholder in the top cell and a warning, so later figure
@@ -2122,7 +2151,53 @@ def _build_figure(
         if gen_pos is not None and ref_pos is not None:
             for k, v in ref_pos.attrib.items():
                 gen_pos.set(k, v)
+    # A figure is anchored as a character (글자처럼 취급) whatever the reference
+    # table does (#136). The bundled template's reference table is treatAsChar=0 —
+    # copied onto a figure, a figure at the page end jumped alone to the next page
+    # (the following paragraph stayed behind), and a tall one was drawn past its
+    # cell over the content above. The golden template and the house's own reports
+    # anchor figure tables as characters.
+    fig_pos = tel.find(f"{{{_HP}}}pos")
+    if fig_pos is not None:
+        fig_pos.set("treatAsChar", "1")
     _fit_table_width(tel, tw)
+
+    # bottom cell and caption first: their height is what the picture must leave
+    # free on a page (#136), so they are measured before the picture is sized
+    zone = copy.copy(note_zone) if note_zone is not None else Zone()
+    zone.left_bf = zone.mid_bf = zone.right_bf = nofill
+    if zone.style is None:
+        zone.style, zone.para, zone.char = body_style, body_para, body_char
+    lines = fig.note.split("\n") if fig.note else [""]
+    note_cell = table.cell(1, 0)
+    _style_cell(note_cell, zone, 0, 1, lines[0], text_writer)
+    first_p = note_cell.paragraphs[0].element
+    for line in lines[1:]:
+        extra = copy.deepcopy(first_p)
+        for child in list(extra):
+            extra.remove(child)
+        extra.set("id", "0")
+        first_p.getparent().append(extra)
+        adapter = _CaptionParaAdapter(extra)
+        if text_writer is not None:
+            text_writer(adapter, plain_text(line), zone.char, zone.char)
+        else:
+            adapter.add_run(plain_text(line), char_pr_id_ref=zone.char)
+    note_sz = note_cell.element.find(f"{{{_HP}}}cellSz")
+    seed = zone.height if zone.height and int(zone.height or 0) > 0 else None
+    seed_h = int(seed) if seed else int(CHAR_W * 1.6)
+    seed_h += _figure_note_gap(note_cell.element)
+    if note_sz is not None:
+        note_sz.set("height", str(seed_h))
+    for tc in tel.iter(f"{{{_HP}}}tc"):
+        tc.set("borderFillIDRef", nofill)
+
+    cap = _figure_caption(
+        cap_src, fig.display, fig.caption if fig.caption is not None else fig.alt, tw, body_style=body_style, body_para=body_para,
+        body_char=body_char, run_writer=run_writer,
+    )
+    tel.find(f"{{{_HP}}}tr").addprevious(cap)
+    _grow_rows_for_content(tel, [[""], ["\n".join(lines)]])
 
     # top cell: the picture
     pic_cell = table.cell(0, 0)
@@ -2151,7 +2226,7 @@ def _build_figure(
             cp.add_run(f"[그림 없음: {fig_path}]", char_pr_id_ref=body_char)
     if loaded:
         page_h = body_height(section)
-        max_h = int(page_h * 0.8) if page_h else None
+        max_h = _figure_max_height(page_h, tel)
         gap = 400 if len(loaded) > 1 else 0  # HWPUNIT between neighbours
         avail = tw - gap * (len(loaded) - 1)
         # common height h: sum(px_w_i * h / px_h_i) <= avail
@@ -2188,41 +2263,6 @@ def _build_figure(
     if pic_sz is not None and pic_h:
         pic_sz.set("height", str(pic_h))
 
-    # bottom cell: 출처/주, one paragraph per line
-    zone = copy.copy(note_zone) if note_zone is not None else Zone()
-    zone.left_bf = zone.mid_bf = zone.right_bf = nofill
-    if zone.style is None:
-        zone.style, zone.para, zone.char = body_style, body_para, body_char
-    lines = fig.note.split("\n") if fig.note else [""]
-    note_cell = table.cell(1, 0)
-    _style_cell(note_cell, zone, 0, 1, lines[0], text_writer)
-    first_p = note_cell.paragraphs[0].element
-    for line in lines[1:]:
-        extra = copy.deepcopy(first_p)
-        for child in list(extra):
-            extra.remove(child)
-        extra.set("id", "0")
-        first_p.getparent().append(extra)
-        adapter = _CaptionParaAdapter(extra)
-        if text_writer is not None:
-            text_writer(adapter, plain_text(line), zone.char, zone.char)
-        else:
-            adapter.add_run(plain_text(line), char_pr_id_ref=zone.char)
-    note_sz = note_cell.element.find(f"{{{_HP}}}cellSz")
-    seed = zone.height if zone.height and int(zone.height or 0) > 0 else None
-    seed_h = int(seed) if seed else int(CHAR_W * 1.6)
-    seed_h += _figure_note_gap(note_cell.element)
-    if note_sz is not None:
-        note_sz.set("height", str(seed_h))
-    for tc in tel.iter(f"{{{_HP}}}tc"):
-        tc.set("borderFillIDRef", nofill)
-
-    cap = _figure_caption(
-        cap_src, fig.display, fig.caption if fig.caption is not None else fig.alt, tw, body_style=body_style, body_para=body_para,
-        body_char=body_char, run_writer=run_writer,
-    )
-    tel.find(f"{{{_HP}}}tr").addprevious(cap)
-    _grow_rows_for_content(tel, [[""], ["\n".join(lines)]])
     _fit_table_height(tel)
     return table
 

@@ -26,9 +26,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
-import hwpx.tools.table_navigation as _tn
 from hwpx.document import HwpxDocument
 
+from . import _label_nav
 from .form import FormSpec, _rc, analyze_form, fill_form
 
 # Default profile location (XDG-style).
@@ -210,7 +210,7 @@ def map_repeated_section(
         return {}
     col_aliases = _COLUMNS[section]
     targets: dict[str, str] = {}
-    for it in _tn._collect_document_tables(doc):
+    for it in _label_nav.collect_document_tables(doc):
         ti, table = it.table_index, it.table
         try:
             nrows, ncols = _rc(table)

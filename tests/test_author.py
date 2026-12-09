@@ -14,6 +14,7 @@ from hwp_agent.ops import (
     plain_text,
     role_map,
 )
+from hwp_agent.ops import _hwpx_compat as _hc
 from hwp_agent.ops.author import _add_paragraph
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -599,7 +600,7 @@ def test_inline_bold_preserves_base_size(tmp_path: Path) -> None:
     out = tmp_path / "out.hwpx"
     fill_from_markdown(TYPE1, "여기 **굵은말** 있음\n", output=out)
     doc = HwpxDocument.open(str(out))
-    cps = doc._root._headers[0]._char_properties_element(create=False)
+    cps = _hc.char_properties(_hc.first_header(doc))
 
     def height(cid):
         el = cps.find(f"{_HH}charPr[@id='{cid}']")
@@ -1216,7 +1217,7 @@ def test_heading_spacing_inserts_contextual_gaps(tmp_path: Path) -> None:
 
     # the gap is sized to the following heading: its run carries that heading's char,
     # so a ## gap is taller than a ### gap
-    cps = doc._root._headers[0]._char_properties_element(create=False)
+    cps = _hc.char_properties(_hc.first_header(doc))
 
     def height(cid):
         return int(cps.find(f"{_HH}charPr[@id='{cid}']").get("height"))

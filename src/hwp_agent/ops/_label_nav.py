@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Adapted from python-hwpx 2.11.1, ``hwpx/tools/table_navigation.py``
-# (``_find_label_candidates``, ``_move`` and their helpers).
+# (``_find_label_candidates``, ``_move``, ``_collect_document_tables`` and
+# their helpers).
 # Copyright 2025-2026 airmang. Licensed under the Apache License, Version 2.0
 # (https://www.apache.org/licenses/LICENSE-2.0). Changes: trimmed to the label
 # search + one-step move hwp-agent uses, and typed against any table object with
@@ -78,3 +79,33 @@ def move(table, row: int, col: int, direction: str) -> tuple[int, int] | None:
     if r < 0 or c < 0 or r >= table.row_count or c >= table.column_count:
         return None
     return (r, c)
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedTable:
+    table_index: int
+    table: Any
+
+
+def _collect_from_paragraph(paragraph: Any, sink: list[Any]) -> None:
+    for table in paragraph.tables:
+        sink.append(table)
+        for row in table.rows:
+            for cell in row.cells:
+                for inner in cell.paragraphs:
+                    _collect_from_paragraph(inner, sink)
+
+
+def collect_document_tables(document: Any) -> list[IndexedTable]:
+    """Every table of *document* in reading order, nested tables right after the
+    cell that holds them — the numbering ``dump_grid`` and ``cell:<t>:<r>:<c>``
+    paths use (#141).
+
+    Same order as python-hwpx 2.11/7.0's private ``_collect_document_tables``
+    (adapted from it, keeping only ``table_index`` and ``table``), built on the
+    public ``document.paragraphs`` / ``paragraph.tables`` / ``table.rows`` API.
+    """
+    tables: list[Any] = []
+    for paragraph in document.paragraphs:
+        _collect_from_paragraph(paragraph, tables)
+    return [IndexedTable(i, t) for i, t in enumerate(tables)]

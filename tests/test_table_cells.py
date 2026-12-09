@@ -6,6 +6,7 @@ import re
 import zipfile
 from pathlib import Path
 
+from hwp_agent.ops import _hwpx_compat as _hc
 from hwp_agent.ops import fill_from_markdown
 from hwp_agent.ops.author import _text_em, _tight_cell_para_pr
 
@@ -36,7 +37,7 @@ def test_tight_cell_para_pr_clones_airy_spacing_only() -> None:
     from hwpx.document import HwpxDocument
 
     doc = HwpxDocument.open(DEFAULT_TPL)
-    pps = doc._root._headers[0]._para_properties_element(create=False)
+    pps = _hc.para_properties(_hc.first_header(doc))
     ns = "{http://www.hancom.co.kr/hwpml/2011/head}"
     airy = next(
         p.get("id") for p in pps.findall(f"{ns}paraPr")

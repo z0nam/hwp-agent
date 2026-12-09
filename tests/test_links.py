@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from lxml import etree
 
+from hwp_agent.ops import _hwpx_compat as _hc
 from hwp_agent.ops import fill_from_markdown
 from hwp_agent.ops.extract import extract_markdown
 from hwp_agent.ops.integrity import audit_package
@@ -389,8 +390,8 @@ def test_left_para_pr_skips_non_justify() -> None:
 
     from hwp_agent.ops.author import _left_para_pr
     doc = HwpxDocument.open(str(TPL))
-    header = doc._root._headers[0]
-    pps = header._para_properties_element(create=False)
+    header = _hc.first_header(doc)
+    pps = _hc.para_properties(header)
 
     left_el = None
     center_el = None

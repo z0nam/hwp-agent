@@ -168,7 +168,7 @@ def reset_metadata_xml(md, *, title: str = "", stamp: str | None = None) -> None
 
 
 def reset_package_metadata(pkg: HwpxPackage, *, title: str = "", stamp: str | None = None) -> None:
-    """:func:`reset_metadata_xml` on an open package (``doc._package``); not saved."""
+    """:func:`reset_metadata_xml` on an open package (``doc.package``); not saved."""
     path, root, md = _metadata_element(pkg)
     reset_metadata_xml(md, title=title, stamp=stamp)
     pkg.set_xml(path, root)

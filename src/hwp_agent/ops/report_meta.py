@@ -32,6 +32,7 @@ from pathlib import Path
 
 from hwpx.document import HwpxDocument
 
+from . import _hwpx_compat as _hc
 from .docsave import save_document
 from .template import RESIDUAL_TOKEN_RE
 
@@ -808,7 +809,7 @@ def _fit_cover_title(path: Path | str, line1: str, line2: str) -> bool:
     Returns True when the font was changed.
     """
     doc = HwpxDocument.open(str(path))
-    header = doc._root._headers[0]
+    header = _hc.first_header(doc)
     hh = "{http://www.hancom.co.kr/hwpml/2011/head}"
     cps = header.element.find(f".//{hh}charProperties")
     if cps is None:

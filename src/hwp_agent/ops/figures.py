@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import _hwpx_compat as _hc
 from .images import _PX_TO_HWPUNIT, parse_alt_text, read_image_size, sniff_format
 
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -189,8 +190,8 @@ def add_bin_image(doc, data: bytes, ext: str) -> str:
     present in Hangul's own HWPX, but some writers emit one) is kept in step,
     ``itemCnt`` included.
     """
-    pkg = doc._package
-    manifest = pkg._manifest_element()
+    pkg = doc.package
+    manifest = _hc.manifest_element(pkg)
     used = set()
     for item in manifest.findall(f"{{{_OPF}}}item") if manifest is not None else []:
         used.add(item.get("id") or "")
@@ -202,13 +203,9 @@ def add_bin_image(doc, data: bytes, ext: str) -> str:
     href = f"BinData/{item_id}.{ext}"
     pkg.write(href, data)
     if manifest is not None:
-        item = manifest.makeelement(
-            f"{{{_OPF}}}item",
-            {"id": item_id, "href": href, "media-type": _MEDIA.get(ext, f"image/{ext}"),
-             "isEmbeded": "1"},
+        pkg.add_manifest_item(
+            item_id, href, _MEDIA.get(ext, f"image/{ext}"), extra_attrs={"isEmbeded": "1"}
         )
-        manifest.append(item)
-        pkg._persist_manifest()
     header = _header(doc)
     bin_list = header.element.find(f".//{{{_HH}}}binDataList") if header is not None else None
     if bin_list is not None:
@@ -299,7 +296,7 @@ def _esc(s: str) -> str:
 # header properties
 # --------------------------------------------------------------------------- #
 def _header(doc):
-    return doc._root._headers[0] if getattr(doc._root, "_headers", None) else None
+    return _hc.first_header(doc)
 
 
 def box_fill(doc) -> str | None:
@@ -415,7 +412,7 @@ def centered_para_pr(doc, base_para_pr_id, cache: dict[str, str]) -> str | None:
     if key in cache:
         return cache[key]
     header = _header(doc)
-    pps = header._para_properties_element(create=False) if header is not None else None
+    pps = _hc.para_properties(header)
     base = pps.find(f"{{{_HH}}}paraPr[@id='{key}']") if pps is not None else None
     if base is None:
         cache[key] = key

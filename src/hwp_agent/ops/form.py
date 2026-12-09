@@ -29,7 +29,6 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-import hwpx.tools.table_navigation as _tn
 from hwpx.document import HwpxDocument
 from hwpx.opc.package import HwpxPackage
 
@@ -289,7 +288,7 @@ def _locate_label_cell(doc: HwpxDocument, label: str, direction: str):
     d = _DIR_NORM.get(direction.strip().lower())
     if d is None:
         return None
-    tables = _tn._collect_document_tables(doc)
+    tables = _label_nav.collect_document_tables(doc)
     try:
         cands = _label_nav.find_label_candidates(tables, label.strip())
     except ValueError:
@@ -337,7 +336,7 @@ def dump_grid(hwpx_path: Path | str) -> list[GridCell]:
     """
     cells: list[GridCell] = []
     doc = HwpxDocument.open(str(hwpx_path))
-    for it in _tn._collect_document_tables(doc):
+    for it in _label_nav.collect_document_tables(doc):
         ti, table = it.table_index, it.table
         try:
             nrows, ncols = _rc(table)
@@ -542,7 +541,7 @@ def parse_min_widths(items: list[str] | None) -> dict[int, int]:
 
 def _table_element(doc: HwpxDocument, table_index: int):
     """The live ``<hp:tbl>`` numbered like ``dump_grid`` / ``cell:`` paths."""
-    for it in _tn._collect_document_tables(doc):
+    for it in _label_nav.collect_document_tables(doc):
         if it.table_index == table_index:
             return it.table.element
     return None
@@ -739,7 +738,7 @@ def restructure_rows(doc: HwpxDocument, ops: list[RowOp]) -> list[str]:
 
 
 def _locate_cell_addr(doc: HwpxDocument, table_index: int, row: int, col: int):
-    for it in _tn._collect_document_tables(doc):
+    for it in _label_nav.collect_document_tables(doc):
         if it.table_index == table_index:
             try:
                 return it.table.cell(row, col).element
@@ -847,7 +846,7 @@ def _filter_precise(
 def _label_cell_slots(doc: HwpxDocument, *, precise: bool = True) -> list[FormSlot]:
     """Label→empty-neighbour cell slots, numbered by python-hwpx's table grid."""
     slots: list[FormSlot] = []
-    for it in _tn._collect_document_tables(doc):
+    for it in _label_nav.collect_document_tables(doc):
         ti, table = it.table_index, it.table
         grid: dict[tuple[int, int], str] = {}
         try:

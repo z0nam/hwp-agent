@@ -33,6 +33,7 @@ from pathlib import Path
 from hwpx.document import HwpxDocument
 from lxml import etree as ET
 
+from . import _hwpx_compat as _hc
 from .docsave import save_document
 from .equation import equation_run_xml, latex_to_hwp, math_pieces, unescape_dollars
 from .figures import (
@@ -905,7 +906,7 @@ def _is_header_row(tr) -> bool:
 def _char_height_lookup(doc: HwpxDocument):
     """Return ``charPrIDRef -> height`` (1/100 pt) from the document header."""
     try:
-        cps = doc._root._headers[0]._char_properties_element(create=False)
+        cps = _hc.char_properties(_hc.first_header(doc))
     except Exception:
         cps = None
 
@@ -1193,8 +1194,8 @@ def _drop_figure_template_paragraphs(doc: HwpxDocument) -> int:
                 remaining_refs.add(bid)
 
     try:
-        for h in getattr(doc._root, "_headers", []):
-            el = getattr(h, "_element", None)
+        for h in doc.oxml.headers:
+            el = h.element
             if el is not None:
                 for sub in el.iter():
                     bid = sub.get("binaryItemIDRef")
@@ -1204,8 +1205,8 @@ def _drop_figure_template_paragraphs(doc: HwpxDocument) -> int:
         pass
 
     try:
-        for mp in getattr(doc._root, "_master_pages", []):
-            el = getattr(mp, "_element", None)
+        for mp in doc.oxml.master_pages:
+            el = mp.element
             if el is not None:
                 for sub in el.iter():
                     bid = sub.get("binaryItemIDRef")
@@ -1216,15 +1217,15 @@ def _drop_figure_template_paragraphs(doc: HwpxDocument) -> int:
 
     unreferenced = dropped_refs - remaining_refs
     if unreferenced:
-        manifest_el = doc._package._manifest_element()
+        manifest_el = _hc.manifest_element(doc.package)
         if manifest_el is not None:
             for item in list(manifest_el):
                 item_id = item.get("id")
                 if item_id in unreferenced:
                     href = item.get("href")
-                    doc._package.remove_manifest_item(item_id)
-                    if href and doc._package.has_part(href):
-                        doc._package.delete(href)
+                    doc.package.remove_manifest_item(item_id)
+                    if href and doc.package.has_part(href):
+                        doc.package.delete(href)
 
     return dropped
 
@@ -1250,14 +1251,14 @@ def _update_preview_parts(doc: HwpxDocument) -> None:
             break
 
     prv_text = "\r\n".join(lines)
-    doc._package.set_part("Preview/PrvText.txt", prv_text.encode("utf-8"))
-    doc._package.set_part("Preview/PrvImage.png", _MINIMAL_WHITE_PNG)
+    doc.package.set_part("Preview/PrvText.txt", prv_text.encode("utf-8"))
+    doc.package.set_part("Preview/PrvImage.png", _MINIMAL_WHITE_PNG)
     # the template's own document info (author, subject, DRM trace, save dates)
     # describes the template file, not this document; report_meta sets title/creator
     # afterwards from meta.json / the first heading / --author (#120)
     from .metadata import reset_package_metadata
 
-    reset_package_metadata(doc._package)
+    reset_package_metadata(doc.package)
 
 
 def _find_residual_tokens(doc: HwpxDocument) -> list[str]:
@@ -1582,8 +1583,8 @@ def _tight_cell_para_pr(doc: HwpxDocument, base_para_pr_id, cache: dict[str, str
         return cache[key]
     cache[key] = key
     try:
-        header = doc._root._headers[0]
-        pps = header._para_properties_element(create=False)
+        header = _hc.first_header(doc)
+        pps = _hc.para_properties(header)
         base_el = pps.find(f"{{{_HH}}}paraPr[@id='{key}']") if pps is not None else None
         if base_el is None:
             return key
@@ -2296,8 +2297,8 @@ def _emphasis_char(doc: HwpxDocument, base_char: str | None, *, bold: bool, ital
     if base_char is None:
         return doc.ensure_run_style(bold=bold, italic=italic)
     try:
-        header = doc._root._headers[0]
-        cps = header._char_properties_element(create=False)
+        header = _hc.first_header(doc)
+        cps = _hc.char_properties(header)
         base_el = cps.find(f"{{{_HH}}}charPr[@id='{base_char}']")
         base_height = base_el.get("height") if base_el is not None else None
         target = (bold, italic)
@@ -2344,8 +2345,8 @@ def _blue_link_char(doc: HwpxDocument, base_char):
         return etree.tostring(c)
 
     try:
-        header = doc._root._headers[0]
-        cps = header._char_properties_element(create=False)
+        header = _hc.first_header(doc)
+        cps = _hc.char_properties(header)
         base_el = cps.find(f"{{{_HH}}}charPr[@id='{base_char}']") if base_char is not None else None
         if base_el is None:
             base_el = cps.find(f"{{{_HH}}}charPr")
@@ -2406,8 +2407,8 @@ def _left_para_pr(
         return cache[key]
 
     try:
-        header = doc._root._headers[0]
-        pps = header._para_properties_element(create=False)
+        header = _hc.first_header(doc)
+        pps = _hc.para_properties(header)
         if pps is None:
             cache[key] = key
             return key
@@ -2469,7 +2470,7 @@ def _ensure_blank_outline_numbering(doc: HwpxDocument, section) -> str | None:
             pp = doc.styles.paragraph_property(p.para_pr_id_ref)
             if pp and pp.heading and pp.heading.type == "OUTLINE":
                 return None
-        header = doc._root._headers[0]
+        header = _hc.first_header(doc)
         root = header.element
         nums = root.find(f".//{{{_HH}}}numberings")
         if nums is None:
@@ -2518,8 +2519,8 @@ def _outline_heading_para_pr(
     if key in cache:
         return cache[key]
     try:
-        header = doc._root._headers[0]
-        pps = header._para_properties_element(create=False)
+        header = _hc.first_header(doc)
+        pps = _hc.para_properties(header)
         base_el = (
             pps.find(f"{{{_HH}}}paraPr[@id='{key[0]}']") if pps is not None else None
         )
@@ -2574,8 +2575,8 @@ def _none_heading_para_pr(
         return cache[key]
 
     try:
-        header = doc._root._headers[0]
-        pps = header._para_properties_element(create=False)
+        header = _hc.first_header(doc)
+        pps = _hc.para_properties(header)
         if pps is None:
             cache[key] = key
             return key

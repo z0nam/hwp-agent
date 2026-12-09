@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from hwpx.document import HwpxDocument
 
+from . import _hwpx_compat as _hc
 from .integrity import audit_package
 from .linesegs import iter_mismatches
 from .styles import classify_document, read_style_system, role_map
@@ -29,7 +30,7 @@ _HH = "{http://www.hancom.co.kr/hwpml/2011/head}"
 def _size_lookup(doc: HwpxDocument):
     """Return a ``style_id -> font size in pt`` resolver (HWP height is 1/100 pt)."""
     try:
-        cps = doc._root._headers[0]._char_properties_element(create=False)
+        cps = _hc.char_properties(_hc.first_header(doc))
     except Exception:
         cps = None
 

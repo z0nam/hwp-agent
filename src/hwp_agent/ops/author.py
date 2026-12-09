@@ -34,6 +34,7 @@ from hwpx.document import HwpxDocument
 from lxml import etree as ET
 
 from . import _hwpx_compat as _hc
+from . import determinism as _det
 from .docsave import save_document
 from .equation import equation_run_xml, latex_to_hwp, math_pieces, unescape_dollars
 from .figures import (
@@ -2727,7 +2728,7 @@ def read_instructions(template: Path | str) -> dict:
     """Authoring directions a template carries: ``AI:INSTRUCTION`` text + slots."""
     roles = role_map(template)
     inst_style = roles.get(INSTRUCTION)
-    doc = HwpxDocument.open(str(template))
+    doc = _det.open_document(str(template))
     instructions = []
     if inst_style is not None:
         instructions = [
@@ -2814,7 +2815,7 @@ def fill_from_markdown(
             role = "BODY"
         return roles.get(role), role
 
-    doc = HwpxDocument.open(str(template))
+    doc = _det.open_document(str(template))
     result = AuthorResult()
 
     # 요약 form rows / 참고문헌 group headers (#94): the form table's cells are filled
@@ -3469,7 +3470,7 @@ def fill_sections(
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     # consume markers for parts that weren't supplied, so no literal {{x}} survives
-    doc = HwpxDocument.open(str(final_out))
+    doc = _det.open_document(str(final_out))
     n = _strip_unfilled_markers(doc)
     _drop_reference_tables(doc)
     _drop_figure_template_paragraphs(doc)

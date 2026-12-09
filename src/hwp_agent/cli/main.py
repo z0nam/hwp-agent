@@ -1341,7 +1341,19 @@ def _finalize(path: Path, chapter_header: bool):
     return fin.wings
 
 
+def _repro(args: argparse.Namespace):
+    """``--seed``/``--now`` → the :func:`~hwp_agent.ops.determinism.deterministic` block (#141)."""
+    from ..ops.determinism import deterministic
+
+    return deterministic(getattr(args, "seed", None), getattr(args, "now", None))
+
+
 def _cmd_write(args: argparse.Namespace) -> int:
+    with _repro(args):
+        return _write(args)
+
+
+def _write(args: argparse.Namespace) -> int:
     from ..ops import fill_from_markdown
     from ..ops.template import describe_template_source, resolve_template_path
 
@@ -1469,6 +1481,33 @@ def _print_meta(meta: dict | None) -> None:
         print(f"  document info: {', '.join(props)}")
 
 
+def _add_repro_args(p: argparse.ArgumentParser) -> None:
+    """``--seed`` / ``--now``: same input, same output bytes (#141)."""
+    from ..ops.determinism import parse_now
+
+    def _now(value: str):
+        try:
+            return parse_now(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"not an ISO 8601 time: {value!r}") from exc
+
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="draw new paragraph/object/field ids from this seed instead of at random, "
+        "so the same input gives the same file (with --now: byte for byte)",
+    )
+    p.add_argument(
+        "--now",
+        type=_now,
+        default=None,
+        metavar="ISO",
+        help="use this time (e.g. 2026-01-01T09:00:00+09:00) for every timestamp the "
+        "output records — document info, provenance fingerprint, ZIP entries",
+    )
+
+
 def _add_meta_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--meta",
@@ -1521,6 +1560,11 @@ def _toc_page_hint(t: dict) -> str:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
+    with _repro(args):
+        return _build(args)
+
+
+def _build(args: argparse.Namespace) -> int:
     import json
 
     from ..ops import build_report
@@ -2298,6 +2342,7 @@ def build_parser() -> argparse.ArgumentParser:
         "for Hangul's 차례 새로 고침)",
     )
     _add_meta_args(wr)
+    _add_repro_args(wr)
     wr.add_argument("-o", "--output", type=Path, default=None, help="output file")
     wr.set_defaults(func=_cmd_write)
 
@@ -2347,6 +2392,7 @@ def build_parser() -> argparse.ArgumentParser:
         "차례 새로 고침)",
     )
     _add_meta_args(bd)
+    _add_repro_args(bd)
     bd.set_defaults(func=_cmd_build)
 
     return parser

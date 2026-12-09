@@ -28,6 +28,8 @@ import random
 import re
 import string
 
+from . import determinism as _det
+
 _PUNCT = set(string.punctuation)
 
 
@@ -304,7 +306,7 @@ _ids = itertools.count(random.randint(1_000_000_000, 1_900_000_000))
 
 def new_field_id() -> int:
     """A fresh fieldBegin ``id`` (Hangul uses large random-looking integers)."""
-    return next(_ids)
+    return _det.next_field_id(_ids)
 
 
 def field_begin_xml(url: str, field_id: int) -> str:

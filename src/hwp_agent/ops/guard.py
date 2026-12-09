@@ -27,8 +27,9 @@ import hashlib
 import json
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
+
+from . import determinism as _det
 
 #: hidden OPC part holding the provenance fingerprint
 FINGERPRINT_PART = "META-INF/hwpagent.sha256"
@@ -140,7 +141,7 @@ def stamp_fingerprint(path: str | Path) -> bool:
         "sha256": _content_hash(parts),
         "tool": "hwp-agent",
         "v": 1,
-        "written_at": datetime.now().isoformat(timespec="seconds"),
+        "written_at": _det.local_now().isoformat(timespec="seconds"),
     }
     parts[FINGERPRINT_PART] = json.dumps(fp, ensure_ascii=False).encode("utf-8")
 
@@ -149,12 +150,17 @@ def stamp_fingerprint(path: str | Path) -> bool:
         + [n for n in parts if n not in ("mimetype", FINGERPRINT_PART)]
         + [FINGERPRINT_PART]
     )
+    stamp = _det.zip_date_time()  # None: entries get the clock time, as zipfile does
     tmp = p.with_name(p.name + ".fp.tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
         for name in order:
             if name == "mimetype":
                 info = zipfile.ZipInfo("mimetype")
                 info.compress_type = zipfile.ZIP_STORED
+                zf.writestr(info, parts[name])
+            elif stamp is not None:
+                info = zipfile.ZipInfo(name, stamp)
+                info.compress_type = zipfile.ZIP_DEFLATED
                 zf.writestr(info, parts[name])
             else:
                 zf.writestr(name, parts[name])

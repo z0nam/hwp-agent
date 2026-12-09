@@ -33,6 +33,7 @@ from hwpx.document import HwpxDocument
 from hwpx.opc.package import HwpxPackage
 
 from . import _label_nav
+from . import determinism as _det
 from .docsave import save_document
 from .tablewidth import compute_column_widths
 
@@ -335,7 +336,7 @@ def dump_grid(hwpx_path: Path | str) -> list[GridCell]:
     whose answer cells ship with placeholder text, repeated labels).
     """
     cells: list[GridCell] = []
-    doc = HwpxDocument.open(str(hwpx_path))
+    doc = _det.open_document(str(hwpx_path))
     for it in _label_nav.collect_document_tables(doc):
         ti, table = it.table_index, it.table
         try:
@@ -387,7 +388,7 @@ def autofit_table(
     much more text gets more room without starving the label columns.
     ``min_widths`` (``{col: hwpunit}``) pins specific columns. Returns a summary.
     """
-    doc = HwpxDocument.open(str(hwpx_path))
+    doc = _det.open_document(str(hwpx_path))
     roots = _roots(doc)
     tbl = _nth_tbl(roots, table_index)
     if tbl is None:
@@ -1158,7 +1159,7 @@ def analyze_form(hwpx_path: Path | str, *, precise: bool = True) -> FormSpec:
                     FormSlot(name=name, kind="placeholder", locator=f"{{{{{name}}}}}")
                 )
 
-    doc = HwpxDocument.open(str(hwpx_path))
+    doc = _det.open_document(str(hwpx_path))
     roots = _roots(doc)
     slots.extend(_label_cell_slots(doc, precise=precise))
     slots.extend(_checkbox_slots(roots))
@@ -1313,7 +1314,7 @@ def fill_form(
     """
     by_name = {s.name: s for s in analyze_form(hwpx_path, precise=precise).slots}
 
-    doc = HwpxDocument.open(str(hwpx_path))
+    doc = _det.open_document(str(hwpx_path))
     roots = _roots(doc)
     _heal_split_placeholders(roots)
 

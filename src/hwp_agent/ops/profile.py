@@ -29,6 +29,7 @@ from pathlib import Path
 from hwpx.document import HwpxDocument
 
 from . import _label_nav
+from . import determinism as _det
 from .form import FormSpec, _rc, analyze_form, fill_form
 
 # Default profile location (XDG-style).
@@ -303,7 +304,7 @@ def fill_from_profile(
     """Analyse a form, auto-map a profile onto its slots, fill, and report."""
     profile = load_profile(profile_path)
     spec = analyze_form(hwpx_path, precise=precise)
-    doc = HwpxDocument.open(str(hwpx_path))
+    doc = _det.open_document(str(hwpx_path))
     mapping, matches, blank = build_mapping(
         spec, doc, profile, date_today=(date == "today")
     )

@@ -33,6 +33,7 @@ from pathlib import Path
 from hwpx.document import HwpxDocument
 
 from . import _hwpx_compat as _hc
+from . import determinism as _det
 from .docsave import save_document
 from .template import RESIDUAL_TOKEN_RE
 
@@ -223,7 +224,7 @@ def bake_meta_slots(path: Path | str, config: dict) -> list[str]:
 
     Returns ``["s0:{{title}}", …]`` for the bake summary.
     """
-    doc = HwpxDocument.open(str(path))
+    doc = _det.open_document(str(path))
     n = len(doc.sections)
     done: list[str] = []
     errors: list[str] = []
@@ -808,7 +809,7 @@ def _fit_cover_title(path: Path | str, line1: str, line2: str) -> bool:
     :data:`_MIN_TITLE_SCALE`, so a very long title still wraps rather than vanishing.
     Returns True when the font was changed.
     """
-    doc = HwpxDocument.open(str(path))
+    doc = _det.open_document(str(path))
     header = _hc.first_header(doc)
     hh = "{http://www.hancom.co.kr/hwpml/2011/head}"
     cps = header.element.find(f".//{hh}charProperties")
@@ -886,7 +887,7 @@ def apply_report_meta(
     res = MetaResult()
     norm = normalize_meta(meta) if meta is not None else {}
 
-    doc = HwpxDocument.open(str(path))
+    doc = _det.open_document(str(path))
     tokens = _meta_tokens(doc)
     if meta is None:
         if tokens:
@@ -935,7 +936,7 @@ def apply_report_meta(
                 + ", ".join(res.missing)
                 + " — meta.json/프런트매터에 넣어 다시 build 하세요"
             )
-        doc = HwpxDocument.open(str(path))
+        doc = _det.open_document(str(path))
         _newlines_to_breaks(doc)
         # the body step wrote Preview/PrvText.txt while the cover still read
         # {{title}}…; regenerate it from the filled document
@@ -998,7 +999,7 @@ def finish_report_meta(
     mres = apply_report_meta(path, meta, fallback_title=fallback_title, author=author)
     result.warnings = [w for w in result.warnings if _UNCONSUMED not in w]
     result.warnings += mres.warnings
-    meta_names = set(_meta_tokens(HwpxDocument.open(str(path))))
+    meta_names = set(_meta_tokens(_det.open_document(str(path))))
     left = [t for t in residual_tokens(path) if t.strip("{} ") not in meta_names]
     if left:
         result.warnings.append(f"{_UNCONSUMED}: {', '.join(sorted(left))}")
@@ -1008,7 +1009,7 @@ def finish_report_meta(
 
 def residual_tokens(path: Path | str) -> list[str]:
     """Every ``{{…}}`` still in *path* (paragraph text, incl. tables/captions)."""
-    doc = HwpxDocument.open(str(path))
+    doc = _det.open_document(str(path))
     out: list[str] = []
     for sec in doc.sections:
         for p in sec.element.iter(_hp("p")):

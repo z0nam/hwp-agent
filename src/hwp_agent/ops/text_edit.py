@@ -42,12 +42,12 @@ to a re-typeset via ``write``.
 
 from __future__ import annotations
 
-import random
 import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import determinism as _det
 from .author import Block, TableBlock, parse_markdown
 from .container import _read_text, _rewrite_zip_preserving
 from .styles import bullet_glyph_name
@@ -282,7 +282,7 @@ def _clone(template: str, text: str) -> str:
         return ""
 
     run = _T_RE.sub(_drop, run)
-    para_id = random.randint(10**8, 2 * 10**9)
+    para_id = _det.randint(10**8, 2 * 10**9)
     shell_xml = re.sub(r'\bid="\d+"', f'id="{para_id}"', shell.group(0), count=1)
     return f"{shell_xml}{run}</hp:p>"
 

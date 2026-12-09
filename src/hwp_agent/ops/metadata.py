@@ -11,10 +11,11 @@ all namespaces intact.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from datetime import UTC
 from pathlib import Path
 
 from hwpx.opc.package import HwpxPackage
+
+from . import determinism as _det
 
 _OPF = "http://www.idpf.org/2007/opf/"
 
@@ -141,9 +142,7 @@ INHERITED_FIELDS: tuple[str, ...] = (
 
 
 def _iso_now() -> str:
-    from datetime import datetime
-
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _det.utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def reset_metadata_xml(md, *, title: str = "", stamp: str | None = None) -> None:

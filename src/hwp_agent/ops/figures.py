@@ -17,12 +17,12 @@ too: the BinData extension always matches the bytes, because Hangul keys off it.
 from __future__ import annotations
 
 import copy
-import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import _hwpx_compat as _hc
+from . import determinism as _det
 from .images import _PX_TO_HWPUNIT, parse_alt_text, read_image_size, sniff_format
 
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -245,7 +245,7 @@ def picture_xml(
     """
     ow, oh = img.px_w * _PX_TO_HWPUNIT, img.px_h * _PX_TO_HWPUNIT
     sx, sy = width / ow, height / oh
-    pid = random.randint(0x10000000, 0x7FFFFFFF)
+    pid = _det.randint(0x10000000, 0x7FFFFFFF)
     comment = (
         f"그림입니다.\n원본 그림의 이름: {source_name}\n"
         f"원본 그림의 크기: 가로 {img.px_w}pixel, 세로 {img.px_h}pixel"

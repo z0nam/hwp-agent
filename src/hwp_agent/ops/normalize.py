@@ -29,8 +29,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from xml.sax.saxutils import quoteattr
 
-from hwpx.document import HwpxDocument
-
+from . import determinism as _det
 from .container import _rewrite_zip_preserving
 from .doctor import _size_lookup
 from .styles import (
@@ -302,7 +301,7 @@ def propose_bullet_ladder(
 
 def plan_normalization(path: str | Path) -> NormalizePlan:
     """Read-only: propose the ``AI:`` declarations for a flat template."""
-    doc = HwpxDocument.open(str(path))
+    doc = _det.open_document(str(path))
     infos = read_style_system(doc)
     size_of = _size_lookup(doc)
     body_id = role_map(doc).get("BODY")

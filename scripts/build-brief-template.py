@@ -621,12 +621,151 @@ def trace(path: Path) -> None:
     print("== Preview/PrvText.txt:", repr(z.read("Preview/PrvText.txt").decode()))
 
 
+HH = "http://www.hancom.co.kr/hwpml/2011/head"
+_LANGS = {"hangul": "HANGUL", "latin": "LATIN", "hanja": "HANJA", "japanese": "JAPANESE",
+          "other": "OTHER", "symbol": "SYMBOL", "user": "USER"}
+
+
+def hh(tag: str) -> str:
+    return f"{{{HH}}}{tag}"
+
+
+def _bare(el) -> bytes:
+    """*el* without its ``id`` — to compare header items across documents."""
+    e = copy.deepcopy(el)
+    e.attrib.pop("id", None)
+    return etree.tostring(e)
+
+
+def _transplant(kind: str, src_el, src_head, dst_head) -> str:
+    """Id in *dst_head* of a ``charPr``/``paraPr`` equal to *src_el*, appended if absent.
+
+    Font and border-fill references are remapped by face name / content; a font or
+    fill the template lacks is an error (no silent fallback to another look)."""
+    el = copy.deepcopy(src_el)
+    if kind == "charPr":
+        faces = lambda h: {  # noqa: E731
+            ff.get("lang"): {f.get("id"): f.get("face") for f in ff.findall(hh("font"))}
+            for ff in h.iter(hh("fontface"))
+        }
+        sf, df = faces(src_head), faces(dst_head)
+        fr = el.find(hh("fontRef"))
+        for k, v in fr.attrib.items():
+            face = sf[_LANGS[k]][v]
+            ids = [i for i, f in df[_LANGS[k]].items() if f == face]
+            if not ids:
+                raise RuntimeError(f"template lacks font {face!r} ({k})")
+            fr.set(k, ids[0])
+    for holder in [el, *el.iter(hh("border"))]:
+        ref = holder.get("borderFillIDRef")
+        if ref is None:
+            continue
+        want = _bare(next(b for b in src_head.iter(hh("borderFill")) if b.get("id") == ref))
+        same = [b.get("id") for b in dst_head.iter(hh("borderFill")) if _bare(b) == want]
+        if not same:
+            raise RuntimeError(f"template lacks a borderFill equal to source {ref}")
+        holder.set("borderFillIDRef", same[0])
+    for existing in dst_head.iter(hh(kind)):
+        if _bare(existing) == _bare(el):
+            return existing.get("id")
+    group = next(dst_head.iter(hh({"charPr": "charProperties", "paraPr": "paraProperties"}[kind])))
+    new_id = str(max(int(e.get("id")) for e in group.findall(hh(kind))) + 1)
+    el.set("id", new_id)
+    group.append(el)
+    group.set("itemCnt", str(len(group.findall(hh(kind)))))
+    return new_id
+
+
+def add_h2_box(template: Path, source: Path) -> None:
+    """Put the published section-title box ("01 / 절 제목", left column) into *template*
+    as the ``{{h2_box}}`` prototype (#82), without any of *source*'s manuscript.
+
+    The box is the first text box in *source*'s chapter-2 section whose first
+    paragraph is a two-digit number. Its text becomes ``{{h2_box}}{{num}}`` /
+    ``{{title}}`` (number and title keep their own char shapes; the title paragraph
+    is left-aligned, since it now wraps instead of being broken by hand); it is
+    anchored to its paragraph (``vertRelTo=PARA``, offset 0) in a paragraph of its
+    own, in front of the ``{{ch2}}`` marker, which the fill drops after copying.
+    """
+    from hwp_agent.ops.chapter_header import _serialize
+    from hwp_agent.ops.container import _rewrite_zip_preserving
+
+    with zipfile.ZipFile(source) as z:
+        s_sec = etree.fromstring(z.read("Contents/section1.xml"))
+        s_head = etree.fromstring(z.read("Contents/header.xml"))
+    with zipfile.ZipFile(template) as z:
+        raw_sec, raw_head = z.read("Contents/section1.xml"), z.read("Contents/header.xml")
+    t_sec, t_head = etree.fromstring(raw_sec), etree.fromstring(raw_head)
+    if any("{{h2_box}}" in (t.text or "") for t in t_sec.iter(hp("t"))):
+        raise RuntimeError("template already has an {{h2_box}} prototype")
+
+    def first_text(rect) -> str:
+        p = rect.find(f"{hp('drawText')}/{hp('subList')}/{hp('p')}")
+        return "".join(t.text or "" for t in p.iter(hp("t"))).strip() if p is not None else ""
+
+    rect = copy.deepcopy(next(
+        r for r in s_sec.iter(hp("rect")) if re.fullmatch(r"\d{2}", first_text(r))
+    ))
+    paras = rect.findall(f"{hp('drawText')}/{hp('subList')}/{hp('p')}")
+    for p in paras[2:]:
+        p.getparent().remove(p)
+    char = {c.get("id"): c for c in s_head.iter(hh("charPr"))}
+    para = {c.get("id"): c for c in s_head.iter(hh("paraPr"))}
+    values = ("{{h2_box}}{{num}}", "{{title}}")
+    for i, (p, value) in enumerate(zip(paras[:2], values, strict=False)):
+        for lsa in p.findall(hp("linesegarray")):
+            p.remove(lsa)
+        runs = p.findall(hp("run"))
+        for extra in runs[1:]:
+            p.remove(extra)
+        run = runs[0]
+        run.set("charPrIDRef", _transplant("charPr", char[run.get("charPrIDRef")], s_head, t_head))
+        for c in list(run):
+            run.remove(c)
+        etree.SubElement(run, hp("t")).text = value
+        pp = copy.deepcopy(para[p.get("paraPrIDRef")])
+        if i == 1:
+            pp.find(hh("align")).set("horizontal", "LEFT")
+        p.set("paraPrIDRef", _transplant("paraPr", pp, s_head, t_head))
+        p.set("styleIDRef", "0")
+    pos = rect.find(hp("pos"))
+    pos.set("vertRelTo", "PARA")
+    pos.set("vertOffset", "0")
+    rect.set("id", "1700000002")
+    rect.set("numberingType", "NONE")  # decoration: out of 그림 차례 (#101)
+    for c in rect.findall(hp("shapeComment")):
+        c.text = "사각형입니다."
+    marker = next(p for p in t_sec.findall(hp("p"))
+                  if "{{ch2}}" in "".join(t.text or "" for t in p.iter(hp("t"))))
+    host = copy.deepcopy(marker)
+    for c in list(host):
+        host.remove(c)
+    run = etree.SubElement(host, hp("run"), charPrIDRef=marker.find(hp("run")).get("charPrIDRef"))
+    run.append(rect)
+    etree.SubElement(run, hp("t"))
+    marker.addprevious(host)
+    tmp = template.with_suffix(".tmp.hwpx")
+    _rewrite_zip_preserving(template, tmp, {
+        "Contents/section1.xml": _serialize(raw_sec, t_sec),
+        "Contents/header.xml": _serialize(raw_head, t_head),
+    })
+    tmp.replace(template)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("source", type=Path)
     ap.add_argument("-o", "--output", type=Path, default=Path("examples/정책이슈브리프-template.hwpx"))
     ap.add_argument("--trace", action="store_true", help="dump leftovers of SOURCE (a built template) and exit")
+    ap.add_argument("--h2-box-from", type=Path, metavar="PUBLISHED",
+                    help="add the section-title box prototype from PUBLISHED to SOURCE "
+                    "(a built template), in place, and exit (#82)")
     args = ap.parse_args()
+    if args.h2_box_from:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        add_h2_box(args.source, args.h2_box_from)
+        trace(args.source)
+        return 0
     if args.trace:
         trace(args.source)
         return 0

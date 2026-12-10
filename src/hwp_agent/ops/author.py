@@ -1429,7 +1429,12 @@ TITLE_BOX_TOKEN = "{{table_title_box}}"
 #: the label field written this way declares document-wide serial table numbers
 #: ("<표 1>", "<표 2>" … across chapters, titled tables only) instead of "<표 Ⅱ-1>"
 SERIAL_LABEL_TOKEN = "{{label:serial}}"
-_TITLE_BOX_FIELDS = (SERIAL_LABEL_TOKEN, "{{label}}", "{{title}}")
+#: the same for a section (``##``) title (#82): the brief's left-column "01 / title"
+#: box. ``{{num}}`` takes the two-digit section number (restarting each chapter).
+H2_BOX_TOKEN = "{{h2_box}}"
+_BOX_TOKENS = (TITLE_BOX_TOKEN, H2_BOX_TOKEN)
+_TITLE_BOX_FIELDS = (SERIAL_LABEL_TOKEN, "{{label}}", "{{num}}", "{{title}}")
+
 
 
 def _count_titled_tables(doc: HwpxDocument) -> int:
@@ -1456,11 +1461,12 @@ def _rect_text(rect) -> str:
     return "".join(t.text or "" for t in rect.iter(f"{{{_HP}}}t"))
 
 
-def _find_title_box(doc: HwpxDocument):
-    """The template's table-title box prototype (see :data:`TITLE_BOX_TOKEN`), or None."""
+def _find_title_box(doc: HwpxDocument, token: str = TITLE_BOX_TOKEN):
+    """The template's text-box prototype marked with *token*
+    (:data:`TITLE_BOX_TOKEN` or :data:`H2_BOX_TOKEN`), or None."""
     for section in doc.sections:
         for rect in section.element.iter(f"{{{_HP}}}rect"):
-            if TITLE_BOX_TOKEN in _rect_text(rect):
+            if token in _rect_text(rect):
                 return rect
     return None
 
@@ -1475,7 +1481,7 @@ def _drop_title_box_prototypes(doc: HwpxDocument) -> int:
     dropped = 0
     for section in doc.sections:
         for rect in list(section.element.iter(f"{{{_HP}}}rect")):
-            if TITLE_BOX_TOKEN not in _rect_text(rect):
+            if not any(tok in _rect_text(rect) for tok in _BOX_TOKENS):
                 continue
             run = rect.getparent()
             run.remove(rect)
@@ -1494,13 +1500,21 @@ def _drop_title_box_prototypes(doc: HwpxDocument) -> int:
     return dropped
 
 
-def _box_line_metrics(p_el) -> tuple[int, int]:
-    """(line pitch, glyph height) of a box paragraph, from its layout cache."""
+def _box_line_metrics(p_el, char_height=None) -> tuple[int, int]:
+    """(line pitch, glyph height) of a box paragraph, from its layout cache, else from
+    its largest run font (*char_height*: charPr id → height) at 160%."""
     seg = p_el.find(f".//{{{_HP}}}lineseg")
     if seg is not None:
         size = int(seg.get("vertsize", "0") or 0)
         if size:
             return size + int(seg.get("spacing", "0") or 0), size
+    if char_height is not None:
+        sizes = [
+            h for r in p_el.findall(f"{{{_HP}}}run")
+            if (h := char_height(r.get("charPrIDRef")))
+        ]
+        if sizes:
+            return int(max(sizes) * 1.6), max(sizes)
     return int(CHAR_W * 1.6), CHAR_W
 
 
@@ -1523,14 +1537,19 @@ def _grow_box(rect, height: int) -> None:
         sca.set("e5", f"{float(sca.get('e5', '1')) * height / old:.6g}")
 
 
-def _title_box(
+def _title_box(proto, label: str, title: str, **kwargs):
+    """:func:`_title_box_sized` without the text height."""
+    return _title_box_sized(proto, label, title, **kwargs)[0]
+
+
+def _title_box_sized(
     proto, label: str, title: str, *, shape_id: int, run_writer=None,
-    label_token: str = "{{label}}",
+    label_token: str = "{{label}}", char_height=None,
 ):
     """A copy of the title-box *proto* filled with *label* and *title*.
 
-    *label_token* is the field the label goes into (``{{label}}`` or
-    :data:`SERIAL_LABEL_TOKEN`).
+    *label_token* is the field the label goes into: ``{{label}}`` /
+    :data:`SERIAL_LABEL_TOKEN` (table title box) or ``{{num}}`` (section title box).
 
     Fresh ``id``/``instid``; every inner paragraph loses its ``linesegarray`` (Hangul
     lays the new text out on open); the box grows when the title needs more lines than
@@ -1549,7 +1568,7 @@ def _title_box(
     )
     need = 0
     for p in paras:
-        pitch, glyph = _box_line_metrics(p)
+        pitch, glyph = _box_line_metrics(p, char_height)
         lsa = p.find(f"{{{_HP}}}linesegarray")
         if lsa is not None:
             p.remove(lsa)
@@ -1557,7 +1576,7 @@ def _title_box(
         whole = "".join(t.text or "" for t in texts)
         if "{{" in whole and any(
             tok in whole and not any(tok in (t.text or "") for t in texts)
-            for tok in (TITLE_BOX_TOKEN, *_TITLE_BOX_FIELDS)
+            for tok in (*_BOX_TOKENS, *_TITLE_BOX_FIELDS)
         ):
             # a token split across text nodes (Hangul re-saving the prototype splits
             # runs): gather the paragraph's text into its first node
@@ -1566,7 +1585,8 @@ def _title_box(
                 t.text = ""
         for t in texts:
             if t.text:
-                t.text = t.text.replace(TITLE_BOX_TOKEN, "")
+                for tok in _BOX_TOKENS:
+                    t.text = t.text.replace(tok, "")
         content = ""
         if label_token in whole:
             for t in texts:
@@ -1601,7 +1621,7 @@ def _title_box(
             em = width / glyph if glyph else 1
             need += pitch * _wrapped_lines(content, em) if content else pitch
     _grow_box(box, need)
-    return box
+    return box, need
 
 
 def _style_cell(
@@ -3113,11 +3133,16 @@ def fill_from_markdown(
         table_numbering is None and title_box_src is not None
         and SERIAL_LABEL_TOKEN in _rect_text(title_box_src)
     )
-    if title_box_proto is not None:
+    h2_box_src = _find_title_box(doc, H2_BOX_TOKEN)
+    h2_box_proto = copy.deepcopy(h2_box_src) if h2_box_src is not None else None
+    h2_seq = 0
+    for proto in (title_box_proto, h2_box_proto):
+        if proto is None:
+            continue
         # a title wraps in the narrow box: justified, its short lines spread their words
         # across the box, so the box paragraphs are left-aligned
         box_para_cache: dict[str, str] = {}
-        for bp in title_box_proto.iter(f"{{{_HP}}}p"):
+        for bp in proto.iter(f"{{{_HP}}}p"):
             left = _left_para_pr(doc, bp.get("paraPrIDRef"), box_para_cache)
             if left is not None:
                 bp.set("paraPrIDRef", left)
@@ -3394,6 +3419,23 @@ def fill_from_markdown(
         gap.add_run("", char_pr_id_ref=h_char)
         place(gap.element)
 
+    # section boxes hang in the left column with nothing to push the next one down:
+    # a section shorter than its box title would let the next box overlap it, so the
+    # content height since the last box is estimated and padded (#82)
+    h2_need = 0  # text height of the last section box
+    h2_used = 0.0  # estimated body height placed since it
+    body_pitch, body_em = int(CHAR_W * 1.6), None
+    if h2_box_proto is not None:
+        b_char = doc.styles.get(body_style).char_pr_id_ref if body_style is not None else None
+        b_h = _char_height_lookup(doc)(b_char) if b_char is not None else None
+        tw_body = _text_width(target_section)
+        if b_h:
+            # from the font, not a template lineseg: a body paragraph holding a
+            # picture or box has a line as tall as that object
+            body_pitch = int(b_h * 1.6)
+        if b_h and tw_body:
+            body_em = tw_body / b_h
+
     for block in blocks:
         gap_needed = (
             isinstance(block, Block)
@@ -3403,6 +3445,73 @@ def fill_from_markdown(
         prev_block = block  # remembered for the next block's hug check
         if gap_needed:
             _emit_heading_gap(block)
+
+        if isinstance(block, Block) and block.kind == "heading" and block.level == 1:
+            h2_seq = 0  # section numbers restart each chapter
+            h2_need = 0
+        elif h2_need and not (
+            isinstance(block, Block) and block.kind == "heading" and block.level == 2
+        ):
+            if isinstance(block, Block) and block.kind != "math":
+                h2_used += body_pitch * (
+                    _wrapped_lines(plain_text(block.text), body_em) if body_em else 1
+                )
+            else:  # a table / figure / equation
+                if (
+                    isinstance(block, TableBlock) and block.caption
+                    and title_box_proto is not None and h2_used < h2_need
+                ):
+                    # its own title box hangs in the same column: start it below the
+                    # section box's title so the two don't overlap
+                    for _ in range(-(-int(h2_need - h2_used) // body_pitch)):
+                        pad = _add_paragraph(
+                            target_section, "", style_id_ref=body_style,
+                            para_pr_id_ref=body_para,
+                        )
+                        place(pad.element)
+                    h2_used = h2_need
+                if isinstance(block, TableBlock):
+                    # rows of one body line each (a floor: cells may wrap), + note row
+                    h2_used += body_pitch * (block.n_rows + (1 if block.note else 0))
+                elif isinstance(block, FigureBlock):
+                    h2_used = float("inf")  # a picture is taller than any section title
+                else:  # a display equation: about two body lines
+                    h2_used += body_pitch * 2
+        if (
+            h2_box_proto is not None
+            and isinstance(block, Block) and block.kind == "heading" and block.level == 2
+        ):
+            # the template sets section titles in a left-column box (#82): an empty
+            # body paragraph anchors a filled copy, in place of the heading paragraph
+            h2_seq += 1
+            if gap_needed:
+                h2_used += body_pitch
+            deficit = h2_need - h2_used
+            for _ in range(-(-int(deficit) // body_pitch) if deficit > 0 else 0):
+                pad = _add_paragraph(
+                    target_section, "", style_id_ref=body_style, para_pr_id_ref=body_para,
+                )
+                place(pad.element)
+            anchor = _add_paragraph(
+                target_section, "", style_id_ref=body_style, para_pr_id_ref=body_para,
+                include_run=False,
+            )
+            run = anchor.add_run(
+                "", char_pr_id_ref=doc.styles.get(body_style).char_pr_id_ref
+                if body_style is not None else None,
+            )
+            # the parser's number-stripped title ("1.1 배경" → "배경")
+            title = block.text
+            box, h2_need = _title_box_sized(
+                h2_box_proto, f"{h2_seq:02d}", title, run_writer=add_runs,
+                shape_id=_det.randint(1_000_000_000, 2_000_000_000), label_token="{{num}}",
+                char_height=_char_height_lookup(doc),
+            )
+            h2_used = body_pitch  # the anchor line itself
+            run.element.insert(0, box)
+            place(anchor.element)
+            result.placed += 1
+            continue
 
         if isinstance(block, FigureBlock):
             table = _build_figure(

@@ -80,6 +80,14 @@ Two channels, both visible and editable inside Hangul:
   across chapters, titled tables only — the brief's published numbering) instead of
   per-chapter "<표 Ⅱ-1>"; `write --table-numbering serial|chapter` / manifest
   `"table_numbering"` overrides the template. A 표 차례 reads the same labels.
+  A text box carrying `{{h2_box}}` is the **section-title box** prototype (#82, the
+  brief's left-column "01 / 절 제목"): each `##` heading becomes an empty body
+  paragraph anchoring a filled copy — `{{num}}` → "01", "02" … (restarting at each
+  `#`), `{{title}}` → the heading text without its own "1." — and no heading
+  paragraph (so such sections are not outline headings or 차례 entries). A section
+  whose content is estimated shorter than its box title gets blank lines before the
+  next box so the boxes don't overlap. Picture siblings of the prototype are not
+  copied. The prototype is removed on fill.
 
 ## Authoring model (Markdown, first cut)
 

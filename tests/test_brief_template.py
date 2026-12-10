@@ -555,3 +555,134 @@ def test_title_runs_go_where_the_title_field_is() -> None:
     proto = _proto_rect([["{{table_title_box}}{{label}} {{title}} (단위: 명)"], ["끝"]])
     box = _title_box(proto, "<표 1>", "인구", shape_id=10, run_writer=writer)
     assert _box_paras(box) == ["<표 1> 인구 (단위: 명)", "끝"]
+
+def test_template_has_the_section_title_box_prototype() -> None:
+    """#82 PR2: the published "01 / 절 제목" box, blanked to ``{{h2_box}}{{num}}`` /
+    ``{{title}}``, sits in its own paragraph of section1, anchored to it, and is not
+    numbered as a picture."""
+    from lxml import etree
+
+    with zipfile.ZipFile(TPL) as z:
+        root = etree.fromstring(z.read("Contents/section1.xml"))
+        header = z.read("Contents/header.xml").decode()
+    rect = next(r for r in root.iter(f"{{{HP}}}rect") if "{{h2_box}}" in "".join(r.itertext()))
+    assert _box_paras(rect) == ["{{h2_box}}{{num}}", "{{title}}"]
+    assert rect.get("numberingType") == "NONE"
+    pos = rect.find(f"{{{HP}}}pos")
+    assert (pos.get("vertRelTo"), pos.get("vertOffset")) == ("PARA", "0")
+    # the number and title keep their own (transplanted) char shapes
+    chars = [p.find(f"{{{HP}}}run").get("charPrIDRef")
+             for p in rect.findall(f"{{{HP}}}drawText/{{{HP}}}subList/{{{HP}}}p")]
+    for c in chars:
+        assert f'<hh:charPr id="{c}"' in header
+    assert chars[0] != chars[1]
+
+
+def _section_boxes(root) -> list[list[str]]:
+    return [
+        _box_paras(r) for r in root.iter(f"{{{HP}}}rect")
+        if _box_paras(r) and re.fullmatch(r"\d{2}", _box_paras(r)[0])
+    ]
+
+
+def test_section_headings_become_numbered_boxes(tmp_path: Path) -> None:
+    """Each `##` becomes a filled copy of the section box: "01", "02" … restarting each
+    chapter, the heading's own "1." dropped; no heading paragraph carries the title;
+    a section too short for its box title is padded so the next box can't overlap."""
+    from lxml import etree
+
+    body = (
+        FRONT + "# Ⅰ. 들어가며\n\n## 1. 가상 배경\n\n- 첫째 불릿\n\n"
+        "## 2. 가상 짧은 절\n\n짧음\n\n## 3. 가상 셋째 절\n\n<표> 가상 표\n"
+        "| 가 | 나 |\n|---|---|\n| 1 | 2 |\n\n## 4. 가상 넷째 절\n\n본문\n\n"
+        "# Ⅱ. 가상 현황\n\n## 1. 둘째 장 첫 절\n\n- 둘째 장 불릿\n"
+    )
+    (tmp_path / "b.md").write_text(body, encoding="utf-8")
+    (tmp_path / "r.md").write_text(REFS, encoding="utf-8")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"template": str(TPL), "output": "out.hwpx",
+                                    "parts": {"body": "b.md", "references": "r.md"}}),
+                        encoding="utf-8")
+    build_report(manifest)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        s0 = etree.fromstring(z.read("Contents/section0.xml"))
+        s1 = etree.fromstring(z.read("Contents/section1.xml"))
+        every = "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml"))
+    assert _section_boxes(s0) == [
+        ["01", "가상 배경"], ["02", "가상 짧은 절"], ["03", "가상 셋째 절"], ["04", "가상 넷째 절"],
+    ]
+    assert _section_boxes(s1) == [["01", "둘째 장 첫 절"]]
+    assert "{{h2_box}}" not in every and "{{num}}" not in every
+    top = s0.findall(f"{{{HP}}}p")
+    texts = [
+        "".join(t.text or "" for r in p.findall(f"{{{HP}}}run") for t in r.findall(f"{{{HP}}}t"))
+        for p in top
+    ]
+    assert not any("가상 배경" in t for t in texts)  # title lives only in the box
+
+    def anchor(title: str) -> int:
+        return next(i for i, p in enumerate(top)
+                    if any(_box_paras(r)[1:] == [title] for r in p.iter(f"{{{HP}}}rect")))
+
+    # "짧음" alone is shorter than box 02's title block: blank lines pad before 03;
+    # section 03 holds a table, tall enough, so 04 follows without padding
+    assert anchor("가상 셋째 절") - anchor("가상 짧은 절") > 3
+    tbl_at = next(i for i, p in enumerate(top) if p.find(f".//{{{HP}}}tbl") is not None)
+    between = top[tbl_at + 1: anchor("가상 넷째 절")]
+    assert sum(1 for p in between if not "".join(p.itertext()).strip()) <= 1  # heading gap
+
+
+def test_titled_table_opening_a_section_starts_below_the_section_box(tmp_path: Path) -> None:
+    """Both boxes hang in the left column: a titled table right under `##` is pushed
+    below the section box's title by blank lines, so the two boxes don't overlap."""
+    from lxml import etree
+
+    body = (
+        FRONT + "# Ⅰ. 들어가며\n\n- 첫째 장 불릿\n\n# Ⅱ. 가상 현황\n\n## 1. 가상 절\n\n"
+        "<표> 가상 표\n| 가 | 나 |\n|---|---|\n| 1 | 2 |\n"
+    )
+    (tmp_path / "b.md").write_text(body, encoding="utf-8")
+    (tmp_path / "r.md").write_text(REFS, encoding="utf-8")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"template": str(TPL), "output": "out.hwpx",
+                                    "parts": {"body": "b.md", "references": "r.md"}}),
+                        encoding="utf-8")
+    build_report(manifest)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        top = etree.fromstring(z.read("Contents/section1.xml")).findall(f"{{{HP}}}p")
+    box_at = next(i for i, p in enumerate(top)
+                  if any(_box_paras(r)[:1] == ["01"] for r in p.iter(f"{{{HP}}}rect")))
+    tbl_at = next(i for i, p in enumerate(top) if p.find(f".//{{{HP}}}tbl") is not None)
+    assert tbl_at - box_at >= 3
+    assert all(not "".join(p.itertext()).strip() for p in top[box_at + 1: tbl_at])
+
+
+def test_section_box_title_drops_multilevel_numbers_and_short_objects_still_pad(
+    tmp_path: Path,
+) -> None:
+    """#147 review: "## 1.1 배경" gives "배경" (not "1 배경"); a section holding only a
+    small untitled table still pads before the next box (a table is not taken as
+    taller than any title)."""
+    from lxml import etree
+
+    long_title = "가상으로 길게 이어지는 절 제목이 상자에서 여러 줄로 접히는 경우"
+    body = (
+        FRONT + "# Ⅰ. 들어가며\n\n- 첫째 장 불릿\n\n# Ⅱ. 가상 현황\n\n"
+        f"## 1.1 {long_title}\n\n| 가 | 나 |\n|---|---|\n| 1 | 2 |\n\n"
+        "## 1.2. 가상 다음 절\n\n본문\n"
+    )
+    (tmp_path / "b.md").write_text(body, encoding="utf-8")
+    (tmp_path / "r.md").write_text(REFS, encoding="utf-8")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"template": str(TPL), "output": "out.hwpx",
+                                    "parts": {"body": "b.md", "references": "r.md"}}),
+                        encoding="utf-8")
+    build_report(manifest)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        s1 = etree.fromstring(z.read("Contents/section1.xml"))
+    assert _section_boxes(s1) == [["01", long_title], ["02", "가상 다음 절"]]
+    top = s1.findall(f"{{{HP}}}p")
+    tbl_at = next(i for i, p in enumerate(top) if p.find(f".//{{{HP}}}tbl") is not None)
+    nxt = next(i for i, p in enumerate(top)
+               if any(_box_paras(r)[:1] == ["02"] for r in p.iter(f"{{{HP}}}rect")))
+    assert nxt - tbl_at > 2  # padding beyond the heading gap

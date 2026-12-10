@@ -269,3 +269,89 @@ def test_deep_cell_text_keeps_nested_objects_and_notes() -> None:
     text = _p_text(etree.fromstring(xml), notes, deep=True)
     assert text == "앞중첩표[^1]뒤"
     assert notes == ["셀각주"]
+
+
+# --------------------------------------------------------------------------- #
+# #143 — caption numbers and the trailing note row of a ``write`` table
+# --------------------------------------------------------------------------- #
+def test_write_table_caption_number_and_note_row_round_trip(tmp_path: Path) -> None:
+    """A ``write`` table's caption reads ``<표 1-N>`` with the number Hangul shows
+    (not ``<표 1- >``), its empty note row is not an extra data row, and a filled
+    note row comes back as the 주) line under the table (#143)."""
+    from hwp_agent.ops import fill_from_markdown
+
+    tpl = REPO_ROOT / "src" / "hwp_agent" / "assets" / "default-template.hwpx"
+    md = (
+        "# 시험\n\n첫 표\n\n| 가 | 나 |\n|---|---|\n| 1 | 2 |\n주) 메모\n\n"
+        "둘째 표\n\n| 가 | 나 |\n|---|---|\n| 3 | 4 |\n"
+    )
+    out = tmp_path / "t.hwpx"
+    fill_from_markdown(tpl, md, output=out)
+    text = extract_markdown(out)
+    assert "<표 1- >" not in text
+    assert "<표 1-1> 첫 표" in text and "<표 1-2> 둘째 표" in text
+    assert "| 1 | 2 |\n주) 메모\n" in text
+    assert "| 3 | 4 |\n" in text and "|  |  |" not in text
+
+    # extract → write → extract is stable (the framing is stripped on write)
+    again = tmp_path / "again.hwpx"
+    fill_from_markdown(tpl, text, output=again)
+    assert extract_markdown(again) == text
+
+
+def _note_tbl(note: str) -> ET.Element:
+    """2×2 table whose last row is one cell merged across both columns."""
+    xml = (
+        f'<hp:tbl xmlns:hp="{_HP}" rowCnt="3" colCnt="2">'
+        "<hp:tr>"
+        '<hp:tc><hp:subList><hp:p><hp:run><hp:t>h1</hp:t></hp:run></hp:p></hp:subList>'
+        '<hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>'
+        '<hp:tc><hp:subList><hp:p><hp:run><hp:t>h2</hp:t></hp:run></hp:p></hp:subList>'
+        '<hp:cellAddr colAddr="1" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>'
+        "</hp:tr><hp:tr>"
+        '<hp:tc><hp:subList><hp:p><hp:run><hp:t>a</hp:t></hp:run></hp:p></hp:subList>'
+        '<hp:cellAddr colAddr="0" rowAddr="1"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>'
+        '<hp:tc><hp:subList><hp:p><hp:run><hp:t>b</hp:t></hp:run></hp:p></hp:subList>'
+        '<hp:cellAddr colAddr="1" rowAddr="1"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>'
+        "</hp:tr><hp:tr>"
+        f'<hp:tc><hp:subList><hp:p><hp:run><hp:t>{note}</hp:t></hp:run></hp:p></hp:subList>'
+        '<hp:cellAddr colAddr="0" rowAddr="2"/><hp:cellSpan colSpan="2" rowSpan="1"/></hp:tc>'
+        "</hp:tr></hp:tbl>"
+    )
+    return ET.fromstring(xml)
+
+
+def test_merged_last_row_that_is_not_a_note_stays_a_row() -> None:
+    """Only an empty or all-주)/출처)/자료) merged last row is a note row; a merged
+    summary row (합계) is data and stays in the table (#143)."""
+    lines: list[str] = []
+    _emit_table(lines, _note_tbl("합계 3"))
+    assert "| 합계 3 | 합계 3 |" in lines
+
+
+def test_note_row_with_joined_lines_splits_back() -> None:
+    """``write`` joins several note lines with two spaces into one cell paragraph;
+    extract splits them back into one line each (#143)."""
+    lines: list[str] = []
+    _emit_table(lines, _note_tbl("주) 가공  자료: 통계청"))
+    assert lines[-3:] == ["주) 가공", "자료: 통계청", ""]
+    assert "| a | b |" in lines
+
+
+def test_note_row_footnote_read_once_after_data_cells(tmp_path: Path) -> None:
+    """A footnote in the note row is counted once, after the data cells' footnotes —
+    no duplicate, unreferenced definition (#143 review)."""
+    from hwp_agent.ops import fill_from_markdown
+
+    tpl = REPO_ROOT / "src" / "hwp_agent" / "assets" / "default-template.hwpx"
+    md = (
+        "# 시험\n\n표 제목\n\n| 구분 | 값 |\n|---|---|\n| 셀 | 인용[^a] |\n"
+        "출처) 통계[^b]\n\n[^a]: 셀 각주\n[^b]: 출처 각주\n"
+    )
+    out = tmp_path / "fn.hwpx"
+    fill_from_markdown(tpl, md, output=out)
+    text = extract_markdown(out)
+    assert "| 셀 | 인용[^1] |" in text
+    assert "출처) 통계[^2]" in text
+    assert "[^1]: 셀 각주" in text and "[^2]: 출처 각주" in text
+    assert "[^3]" not in text

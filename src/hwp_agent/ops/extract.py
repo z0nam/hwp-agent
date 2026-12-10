@@ -31,10 +31,14 @@ v1 scope is deliberately small:
 * equations: an ``<hp:equation>`` becomes ``$\\hwp{script}$`` — its Hangul script
   verbatim, which ``write`` passes straight back (issue #5). A paragraph holding
   only an equation comes out as a ``$$…$$`` display block.
+* table captions: the ``<hp:autoNum>`` reads the number Hangul shows
+  (``<표 1-2> 제목``), and a ``write`` table's trailing note row is not a data row —
+  dropped when empty, the 주)/출처) lines under the table when filled (issue #143).
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from hwpx.document import HwpxDocument
@@ -43,6 +47,7 @@ from .equation import math_pieces
 from .figures import FIGURE_FRAMING_RE, figure_parts, figure_source
 from .links import hyperlink_url
 from .styles import role_map
+from .toc import _autonum_values
 
 _HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
 _HC = "http://www.hancom.co.kr/hwpml/2011/core"
@@ -57,6 +62,9 @@ def extract_markdown(path: str | Path, *, body_only: bool = False) -> str:
     lines: list[str] = []
     notes: list[str] = []  # footnote texts, in reference order → [^1], [^2], …
     started = not body_only  # if body_only, skip until first H1
+    # caption numbers as Hangul shows them: the saved ``num`` is only a cache, and
+    # ``write`` clones one caption per table so every table would read 1 (#143)
+    autonum = _autonum_values(section.element for section in doc.sections)
     for section in doc.sections:
         for paragraph in section.paragraphs:
             tbl = paragraph.element.find(f".//{{{_HP}}}tbl")
@@ -65,7 +73,7 @@ def extract_markdown(path: str | Path, *, body_only: bool = False) -> str:
                     if (fig := figure_parts(tbl)) is not None:
                         _emit_figure(lines, tbl, fig[0], notes)
                     else:
-                        _emit_table(lines, tbl, notes)
+                        _emit_table(lines, tbl, notes, autonum=autonum)
                 continue
             role, level = _classify(paragraph, doc, role_of)
             if body_only and not started:
@@ -264,12 +272,77 @@ def _emit_paragraph(lines: list[str], role: str, level: int, text: str) -> None:
     lines.append("")  # blank between blocks
 
 
-def _emit_table(lines: list[str], tbl, notes: list[str] | None = None) -> None:
+#: a 주)/출처)/자료) note line — the same test ``write`` uses to lift note lines
+#: below a table into the table's merged note row
+_NOTE_RE = re.compile(r"^\s*<?\s*(주|출처|자료)\s*[>)\].:]")
+#: ``write`` joins several note lines into one cell paragraph with two spaces
+_NOTE_SPLIT_RE = re.compile(r"\s{2,}(?=<?\s*(?:주|출처|자료)\s*[>)\].:])")
+
+
+def _caption_text(cap_el, autonum: dict | None) -> str:
+    """A caption's visible text, its ``<hp:autoNum>`` as the number Hangul shows.
+
+    Without the number the framing reads ``<표 1- >`` — the autonum used to vanish
+    and the gap around it stayed (#143)."""
+    paras: list[str] = []
+    for p in cap_el.iter(f"{{{_HP}}}p"):
+        parts: list[str] = []
+        for run in p.findall(f"{{{_HP}}}run"):
+            for child in run:
+                if _local(child) == "t":
+                    parts.append(_t_text(child))
+                elif _local(child) == "ctrl":
+                    for an in child.iter(f"{{{_HP}}}autoNum"):
+                        value = autonum.get(an) if autonum else None
+                        parts.append(str(value if value is not None else an.get("num", "")))
+        if text := re.sub(r"\s+", " ", "".join(parts)).strip():
+            paras.append(text)
+    return " ".join(paras)
+
+
+def _note_row(tbl, col_cnt: int, notes: list[str] | None = None) -> list[str] | None:
+    """The table's trailing note row as note lines, or None when it has none.
+
+    ``write`` closes a table with one merged, hidden-bordered note/source cell and
+    keeps it even when empty (an empty one returns ``[]``). A merged last row whose
+    every paragraph is a 주)/출처)/자료) line is that row too — it comes back as the
+    note lines under the table, the Markdown ``write`` reads it from (#143)."""
+    rows = tbl.findall(f"{{{_HP}}}tr")
+    if len(rows) < 2:
+        return None
+    tcs = rows[-1].findall(f"{{{_HP}}}tc")
+    if len(tcs) != 1:
+        return None
+    span = tcs[0].find(f"{{{_HP}}}cellSpan")
+    if col_cnt > 1 and (span is None or int(span.get("colSpan") or 1) < col_cnt):
+        return None
+    sub = tcs[0].find(f"{{{_HP}}}subList")
+    paras = sub.findall(f"{{{_HP}}}p") if sub is not None else []
+
+    def read(sink: list[str]) -> list[str]:
+        texts = [t for p in paras if (t := _p_text(p, sink, deep=True).strip())]
+        return [part.strip() for t in texts for part in _NOTE_SPLIT_RE.split(t)]
+
+    # detection reads into a scratch list; with *notes* (after the data rows are
+    # read, so references stay in document order) a footnote in the row is counted
+    note_lines = read([])
+    if not note_lines:
+        return []
+    if not all(_NOTE_RE.match(t) for t in note_lines):
+        return None
+    return read(notes) if notes is not None else note_lines
+
+
+def _emit_table(
+    lines: list[str], tbl, notes: list[str] | None = None, *, autonum: dict | None = None
+) -> None:
     """Render an HWPX table as a rectangular Markdown pipe table.
 
     Merged cells are flattened — every position covered by a ``<hp:cellSpan>`` is
     filled with the same value, so the resulting grid is strictly rectangular.
-    The first row becomes the Markdown header (Markdown requires one).
+    The first row becomes the Markdown header (Markdown requires one). A trailing
+    note row (see :func:`_note_row`) is not a data row: an empty one is dropped, a
+    filled one comes out as note lines under the table.
     """
     notes = notes if notes is not None else []
     row_cnt = int(tbl.get("rowCnt") or 0)
@@ -280,12 +353,14 @@ def _emit_table(lines: list[str], tbl, notes: list[str] | None = None) -> None:
     # caption (above the table)
     cap_el = tbl.find(f"{{{_HP}}}caption")
     if cap_el is not None:
-        cap_text = " ".join(
-            _t_text(t).strip() for t in cap_el.iter(f"{{{_HP}}}t")
-        ).strip()
+        cap_text = _caption_text(cap_el, autonum)
         if cap_text:
             lines.append(cap_text)
             lines.append("")
+
+    note_lines = _note_row(tbl, col_cnt)
+    if note_lines is not None:
+        row_cnt -= 1  # the note row isn't part of the grid
 
     grid: list[list[str]] = [[""] * col_cnt for _ in range(row_cnt)]
     for tr in tbl.findall(f"{{{_HP}}}tr"):
@@ -293,6 +368,8 @@ def _emit_table(lines: list[str], tbl, notes: list[str] | None = None) -> None:
             addr = tc.find(f"{{{_HP}}}cellAddr")
             span = tc.find(f"{{{_HP}}}cellSpan")
             row = int(addr.get("rowAddr") or 0) if addr is not None else 0
+            if row >= row_cnt:  # the note row: read below, after the data rows
+                continue
             col = int(addr.get("colAddr") or 0) if addr is not None else 0
             rs = int(span.get("rowSpan") or 1) if span is not None else 1
             cs = int(span.get("colSpan") or 1) if span is not None else 1
@@ -327,6 +404,8 @@ def _emit_table(lines: list[str], tbl, notes: list[str] | None = None) -> None:
     lines.append("|" + "|".join(["---"] * col_cnt) + "|")
     for row in grid[1:]:
         lines.append(row_md(row))
+    if note_lines:  # re-read with the real footnote list, after the data cells
+        lines.extend(_note_row(tbl, col_cnt, notes) or [])
     lines.append("")
 
 

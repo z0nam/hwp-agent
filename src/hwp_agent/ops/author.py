@@ -152,6 +152,19 @@ _CHAPTER_TOKEN_RE = re.compile(
 _CAPTION_FRAMING_RE = re.compile(
     r"^\s*(?:[<〈]\s*표\s*[^>〉]*[>〉]|\[\s*그림\s*[^\]]*\])\s*"
 )
+#: sentence-final full stops: a paragraph ending in one is prose, not a caption (#150)
+_SENTENCE_END = (".", "。", "．")
+
+
+def _is_caption_line(text: str) -> bool:
+    """Whether a paragraph directly above a table may be its caption: a title, not
+    a sentence. Typed ``<표 …>`` framing marks a caption whatever its ending."""
+    text = text.strip()
+    return bool(text) and (
+        not text.endswith(_SENTENCE_END) or bool(_CAPTION_FRAMING_RE.match(text))
+    )
+
+
 # LaTeX-style cross-references: {label:id} declares an id on the table whose
 # caption it sits in (the token is stripped from the rendered caption); {ref:id}
 # anywhere resolves to that table's autonum text (e.g. "표 부록-3"). Single-brace
@@ -696,16 +709,33 @@ def parse_markdown(
             # Path 1: caption is the last line of the in-progress paragraph buffer.
             # Path 2: caption was already emitted as its own paragraph (one blank
             # line separated it from the table) — retract that paragraph.
+            # A line ending in a full stop is a body sentence, not a title (#150):
+            # it stays prose and the table goes captionless. 음슴체 body lines are
+            # `*` bullets, never paragraph blocks, so they are not candidates at all.
             caption = None
-            if para:
+            if para and _is_caption_line(para[-1]):
                 caption = para.pop().strip()
             elif (
-                blocks
+                not para
+                and blocks
                 and isinstance(blocks[-1], Block)
                 and blocks[-1].kind == "paragraph"
                 and pending_blanks <= 1
             ):
-                caption = blocks.pop().text.strip()
+                # as with no blank line, only the paragraph's last physical line is
+                # the candidate: prose lines above it stay a body paragraph
+                prev = blocks[-1]
+                lines_of_prev = (
+                    last_para_lines
+                    if last_para_lines and prev.text == " ".join(last_para_lines)
+                    else [prev.text]
+                )
+                if _is_caption_line(lines_of_prev[-1]):
+                    caption = lines_of_prev[-1].strip()
+                    if len(lines_of_prev) == 1:
+                        blocks.pop()
+                    else:
+                        prev.text = " ".join(lines_of_prev[:-1])
             flush()
             header = _split_table_row(line)
             rows = [header]

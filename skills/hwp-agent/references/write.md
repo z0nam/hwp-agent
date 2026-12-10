@@ -81,7 +81,9 @@ convention.
   tables, the human edits them in Hangul, or hands over a Sheet/HWPX draft to
   fill via the form path.
 - The **caption title** = the line directly above the table (one blank line
-  between is also fine).
+  between is also fine). A plain line ending in a full stop (`.` / `。`) is a
+  sentence, not a title: it stays a body paragraph and the table is captionless
+  (#150). A `*` bullet is never a caption, so 음슴체 bullets above a table stay put.
 - **Do not type the `<표 …>` / `[그림 …]` framing** in the caption — the template's
   autonum supplies it. Typing it produces a doubled `<표 부록-1> <표 부록-1>` prefix.
   Just write the title text (e.g. `참여자 효과 자료 신뢰도 등급`); the tool also

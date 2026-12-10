@@ -2801,3 +2801,75 @@ def test_cli_literal_flags(tmp_path: Path) -> None:
 
 
 
+
+
+# --------------------------------------------------------------------------- #
+# #150 — a sentence ending in a full stop above a table is prose, not a caption
+# --------------------------------------------------------------------------- #
+_T150 = "| 가 | 나 |\n|---|---|\n| 1 | 2 |\n"
+
+
+def _shape(md: str) -> list[tuple[str, str | None]]:
+    return [
+        ("table", b.caption) if isinstance(b, TableBlock) else (b.kind, b.text)
+        for b in parse_markdown(md)
+    ]
+
+
+@pytest.mark.parametrize(
+    "above", ["본문 한 줄.\n\n", "본문 한 줄.\n", "본문 한 줄。\n\n"]
+)
+def test_sentence_above_table_stays_prose(above: str) -> None:
+    """A plain paragraph ending in . / 。 stays a body paragraph and the table goes
+    captionless, with or without a blank line between them (#150)."""
+    assert _shape("# 시험\n\n" + above + _T150) == [
+        ("heading", "시험"),
+        ("paragraph", above.strip()),
+        ("table", None),
+    ]
+
+
+def test_title_above_table_still_its_caption() -> None:
+    """A title line (no full stop) is still the caption; typed <표 …> framing marks
+    a caption even when it ends in a period (#150)."""
+    assert _shape("사업 일람\n\n" + _T150) == [("table", "사업 일람")]
+    assert _shape("<표 1> 사업 일람.\n\n" + _T150)[-1][0] == "table"
+    assert len(_shape("<표 1> 사업 일람.\n\n" + _T150)) == 1
+
+
+def test_sentence_line_before_title_line_kept_apart() -> None:
+    """Only the last physical line is the caption candidate: a sentence above a
+    title line stays prose, the title line titles the table (#150)."""
+    assert _shape("앞 문장이다.\n사업 일람\n" + _T150) == [
+        ("paragraph", "앞 문장이다."),
+        ("table", "사업 일람"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "* 수요가 증가함\n\n",
+        "* 수요가 증가함\n",
+        "* 수요가 증가함\n  * 세부 내용임\n\n",
+        "* 수요가 증가함.\n\n",
+    ],
+)
+def test_eumseum_bullet_above_table_never_caption(above: str) -> None:
+    """음슴체 report body is `*` bullets without a full stop — a bullet is never a
+    caption candidate, so the table stays captionless and the bullet text stays
+    (#150; user concern: 음슴체 has no period to tell it apart)."""
+    shape = _shape("# 시험\n\n" + above + _T150)
+    assert shape[-1] == ("table", None)
+    assert all(kind == "bullet" for kind, _ in shape[1:-1]) and len(shape) > 2
+
+
+@pytest.mark.parametrize("cap", ["사업 일람", "<표 1> 사업 일람."])
+def test_blank_separated_caption_is_last_line_of_paragraph(cap: str) -> None:
+    """With one blank line before the table the caption candidate is still the
+    paragraph's last physical line: a framed caption after a prose line is found,
+    and the prose line stays body text (#151 review)."""
+    shape = _shape("앞 문장이다.\n" + cap + "\n\n" + _T150)
+    assert shape[0] == ("paragraph", "앞 문장이다.")
+    assert shape[1][0] == "table" and shape[1][1] is not None
+    assert len(shape) == 2

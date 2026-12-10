@@ -70,6 +70,16 @@ Two channels, both visible and editable inside Hangul:
   template is the format reference. A `{{chapter_number}}` token in that caption is
   replaced with the `--chapter` value; `{{chapter_number=3}}` **forces** a value
   inline (wins over `--chapter`) as a worst-case override. See `docs/tables.md`.
+  A **text box** whose text carries `{{table_title_box}}` is the **table-title box**
+  prototype (#82, the 정책이슈브리프's left-column "<표 n> / title" box): each
+  captioned table gets a copy of it in the table's own paragraph (anchored to that
+  paragraph), `{{label}}` → "<표 Ⅱ-1>", `{{title}}` → the caption title, and no
+  `<hp:caption>`. The prototype itself is removed on fill. `write --no-caption-box`
+  / manifest `"caption_box": false` keeps ordinary captions. Writing the label field
+  as `{{label:serial}}` declares **document-wide** table numbers ("<표 1>", "<표 2>" …
+  across chapters, titled tables only — the brief's published numbering) instead of
+  per-chapter "<표 Ⅱ-1>"; `write --table-numbering serial|chapter` / manifest
+  `"table_numbering"` overrides the template. A 표 차례 reads the same labels.
 
 ## Authoring model (Markdown, first cut)
 

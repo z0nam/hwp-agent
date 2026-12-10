@@ -1389,6 +1389,8 @@ def _write(args: argparse.Namespace) -> int:
         chapter=args.chapter,
         table_template=args.table_template,
         equal_columns=getattr(args, "equal_columns", False),
+        caption_box=getattr(args, "caption_box", True),
+        table_numbering=getattr(args, "table_numbering", None),
         links=getattr(args, "links", True),
         blue_links=getattr(args, "blue_links", False),
         math=getattr(args, "math", True),
@@ -2300,6 +2302,20 @@ def build_parser() -> argparse.ArgumentParser:
         dest="equal_columns",
         action="store_true",
         help="keep generated table columns equal-width (default: size columns by content)",
+    )
+    wr.add_argument(
+        "--no-caption-box",
+        dest="caption_box",
+        action="store_false",
+        help="table titles as ordinary captions even when the template has a "
+        "{{table_title_box}} text box (default: fill a copy of that box per table)",
+    )
+    wr.add_argument(
+        "--table-numbering",
+        choices=("serial", "chapter"),
+        default=None,
+        help="table numbers: serial '<표 1>' through the document, or per chapter "
+        "'<표 Ⅱ-1>' (default: what the template's title box declares, else per chapter)",
     )
     wr.add_argument(
         "--section",

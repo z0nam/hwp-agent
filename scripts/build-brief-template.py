@@ -229,7 +229,48 @@ def make_sample_table_para(src) -> "etree._Element":
         f'<hp:t>&gt; {{{{table_template:sample}}}}</hp:t></hp:run></hp:p></hp:subList></hp:caption>'
     )
     tbl.find(hp("tr")).addprevious(cap)  # the caption sits after inMargin, before the rows
+    mark_title_box(host)
     return host
+
+
+def mark_title_box(host) -> bool:
+    """Turn the published table's side title box into the fill's prototype (#82).
+
+    The published brief sets "<표 n>" and the title in a text box in the left column,
+    anchored in the table's own paragraph, numbering tables 1, 2, … through the whole
+    brief. Blanked, it becomes ``{{table_title_box}}{{label:serial}}`` / ``{{title}}``
+    (``:serial``: document-wide numbers, not "Ⅱ-1") — two paragraphs; the title wraps
+    in the box instead of the published hand-broken lines — anchored to the paragraph
+    (``vertRelTo=PARA``, offset 0) so each generated box starts level with its table.
+    Returns False when the paragraph has no such box.
+    """
+    rect = next(host.iter(hp("rect")), None)
+    if rect is None:
+        return False
+    paras = rect.findall(f"{hp('drawText')}/{hp('subList')}/{hp('p')}")
+    if not paras:
+        return False
+    for p in paras[2:]:
+        p.getparent().remove(p)
+    values = ("{{table_title_box}}{{label:serial}}", "{{title}}")
+    for p, value in zip(paras[:2], values, strict=False):
+        ts = list(p.iter(hp("t")))
+        if not ts:
+            run = p.find(hp("run"))
+            if run is None:
+                run = etree.SubElement(p, hp("run"))
+            ts = [etree.SubElement(run, hp("t"))]
+        for t in ts:
+            t.text = ""
+            for c in list(t):
+                t.remove(c)
+        ts[0].text = value
+    if len(paras) == 1:  # one-line box: label and title share it
+        next(paras[0].iter(hp("t"))).text += " {{title}}"
+    pos = rect.find(hp("pos"))
+    pos.set("vertRelTo", "PARA")
+    pos.set("vertOffset", "0")
+    return True
 
 
 def reshape_box(rect, width: int, height: int, horz: int, vert: int, **_) -> None:

@@ -492,6 +492,8 @@ def _resolve_cross_refs(
     blocks: list, chapter: str | None, warnings: list[str], *, figure_start: int = 0,
     per_chapter: bool = False,
     lead_chapter: str | None = None,
+    table_serial: bool = False,
+    table_start: int = 0,
 ) -> None:
     """Resolve `{label:id}` / `{ref:id}` cross-references across the block list.
 
@@ -513,26 +515,32 @@ def _resolve_cross_refs(
     the issue is visible in the output.
     """
     labels: dict[str, str] = {}
-    table_seq = 0
+    table_seq = table_start if table_serial else 0
     figure_seq = figure_start
     if per_chapter and lead_chapter:
         chapter = lead_chapter  # content before the first H1 (brief chapter parts)
-    fmt = (lambda n: f"표 {chapter}-{n}") if chapter else (lambda n: f"표 {n}")
+    fmt = (
+        (lambda n: f"표 {chapter}-{n}") if chapter and not table_serial else (lambda n: f"표 {n}")
+    )
     fig_fmt = (lambda n: f"그림 {chapter}-{n}") if chapter else (lambda n: f"그림 {n}")
     for b in blocks:
         if per_chapter and isinstance(b, Block) and b.kind == "heading" and b.level == 1:
             # a new H1 restarts both sequences; a numberless one (요약·참고문헌) has
             # no chapter, so its captions read "표 N" / "그림 N" and don't count as 장
             chapter = chapter_label_of(b.raw_text or b.text)
-            table_seq = 0
             figure_seq = 0
-            fmt = (lambda n, c=chapter: f"표 {c}-{n}") if chapter else (lambda n: f"표 {n}")
+            if not table_serial:
+                table_seq = 0
+                fmt = (lambda n, c=chapter: f"표 {c}-{n}") if chapter else (lambda n: f"표 {n}")
             fig_fmt = (
                 (lambda n, c=chapter: f"그림 {c}-{n}") if chapter else (lambda n: f"그림 {n}")
             )
         if isinstance(b, TableBlock) and _is_summary_box(b):
             continue  # unnumbered (numberingType NONE): takes no table number
-        if isinstance(b, TableBlock) and per_chapter:
+        if isinstance(b, TableBlock) and table_serial:
+            b.chapter = None  # "<표 N>": one sequence through the document
+            b.number = table_seq + 1
+        elif isinstance(b, TableBlock) and per_chapter:
             b.chapter = chapter
             b.number = table_seq + 1
         if isinstance(b, FigureBlock):
@@ -552,8 +560,10 @@ def _resolve_cross_refs(
                 else:
                     labels[lid] = fmt(table_seq)
             b.caption = _LABEL_RE.sub("", b.caption).strip()
-        elif isinstance(b, TableBlock):
-            table_seq += 1  # still numbered even without caption
+        elif isinstance(b, TableBlock) and not table_serial:
+            # still numbered even without caption (Hangul's autoNum counts it); a
+            # literal serial counts titled tables only, as the published brief does
+            table_seq += 1
 
     unresolved: list[str] = []
 
@@ -1411,6 +1421,189 @@ def _literalize_autonum(cap, number: int, chapter: str | None) -> None:
         break
 
 
+#: a text box (``<hp:rect>``) whose text carries this token is the template's
+#: table-title prototype (#82): the 정책이슈브리프 sets each table's "<표 n>" and title
+#: in a side box in the left column instead of a caption. Inside the box
+#: ``{{label}}`` takes "<표 Ⅱ-1>" and ``{{title}}`` the title.
+TITLE_BOX_TOKEN = "{{table_title_box}}"
+#: the label field written this way declares document-wide serial table numbers
+#: ("<표 1>", "<표 2>" … across chapters, titled tables only) instead of "<표 Ⅱ-1>"
+SERIAL_LABEL_TOKEN = "{{label:serial}}"
+_TITLE_BOX_FIELDS = (SERIAL_LABEL_TOKEN, "{{label}}", "{{title}}")
+
+
+def _count_titled_tables(doc: HwpxDocument) -> int:
+    """Tables already titled in *doc* (a filled title box or a caption), so a later
+    part's serial table numbers continue from them."""
+    n = 0
+    for section in doc.sections:
+        for tbl in section.element.iter(f"{{{_HP}}}tbl"):
+            if tbl.get("numberingType") != "TABLE":
+                continue
+            prev = tbl.getprevious()
+            if prev is not None and prev.tag == f"{{{_HP}}}rect":
+                text = _rect_text(prev)
+                if text.lstrip().startswith("<표") and "{{" not in text:
+                    n += 1
+                    continue
+            cap = _caption_text(tbl)
+            if cap.strip() and not _TABLE_TOKEN_RE.search(cap):
+                n += 1
+    return n
+
+
+def _rect_text(rect) -> str:
+    return "".join(t.text or "" for t in rect.iter(f"{{{_HP}}}t"))
+
+
+def _find_title_box(doc: HwpxDocument):
+    """The template's table-title box prototype (see :data:`TITLE_BOX_TOKEN`), or None."""
+    for section in doc.sections:
+        for rect in section.element.iter(f"{{{_HP}}}rect"):
+            if TITLE_BOX_TOKEN in _rect_text(rect):
+                return rect
+    return None
+
+
+def _drop_title_box_prototypes(doc: HwpxDocument) -> int:
+    """Remove every table-title box prototype left in the document.
+
+    The brief's prototype rides in the sample table's paragraph and usually goes with
+    it (:func:`_drop_reference_tables`); one placed elsewhere is removed on its own,
+    with its paragraph when the box was all that paragraph held.
+    """
+    dropped = 0
+    for section in doc.sections:
+        for rect in list(section.element.iter(f"{{{_HP}}}rect")):
+            if TITLE_BOX_TOKEN not in _rect_text(rect):
+                continue
+            run = rect.getparent()
+            run.remove(rect)
+            top = _find_top_sec_paragraph(run)
+            if (
+                top is not None
+                and not "".join(t.text or "" for t in top.iter(f"{{{_HP}}}t")).strip()
+                and not any(
+                    c.tag not in (f"{{{_HP}}}t", f"{{{_HP}}}linesegarray")
+                    for r in top.findall(f"{{{_HP}}}run") for c in r
+                )
+            ):
+                _remove_top_paragraph_safely(top, section)
+            section.mark_dirty()
+            dropped += 1
+    return dropped
+
+
+def _box_line_metrics(p_el) -> tuple[int, int]:
+    """(line pitch, glyph height) of a box paragraph, from its layout cache."""
+    seg = p_el.find(f".//{{{_HP}}}lineseg")
+    if seg is not None:
+        size = int(seg.get("vertsize", "0") or 0)
+        if size:
+            return size + int(seg.get("spacing", "0") or 0), size
+    return int(CHAR_W * 1.6), CHAR_W
+
+
+def _grow_box(rect, height: int) -> None:
+    """Raise *rect*'s height to *height*, keeping its drawing matrix consistent."""
+    sz, cur = rect.find(f"{{{_HP}}}sz"), rect.find(f"{{{_HP}}}curSz")
+    if sz is None:
+        return
+    old = int((cur if cur is not None else sz).get("height", "0") or 0)
+    if height <= old:
+        return
+    for el in (sz, cur):
+        if el is not None:
+            el.set("height", str(height))
+    rot = rect.find(f"{{{_HP}}}rotationInfo")
+    if rot is not None:
+        rot.set("centerY", str(height // 2))
+    sca = rect.find(f".//{{{_HC}}}scaMatrix")
+    if sca is not None and old:
+        sca.set("e5", f"{float(sca.get('e5', '1')) * height / old:.6g}")
+
+
+def _title_box(
+    proto, label: str, title: str, *, shape_id: int, run_writer=None,
+    label_token: str = "{{label}}",
+):
+    """A copy of the title-box *proto* filled with *label* and *title*.
+
+    *label_token* is the field the label goes into (``{{label}}`` or
+    :data:`SERIAL_LABEL_TOKEN`).
+
+    Fresh ``id``/``instid``; every inner paragraph loses its ``linesegarray`` (Hangul
+    lays the new text out on open); the box grows when the title needs more lines than
+    the prototype holds (a fixed-height box clips its text).
+    """
+    box = copy.deepcopy(proto)
+    box.set("id", str(shape_id))
+    box.set("instid", str(shape_id ^ 0x5A5A5A5))
+    if title:
+        title = _CAPTION_FRAMING_RE.sub("", title, count=1).lstrip()
+    paras = box.findall(f"{{{_HP}}}drawText/{{{_HP}}}subList/{{{_HP}}}p")
+    width = int(
+        (box.find(f"{{{_HP}}}drawText").get("lastWidth") if box.find(f"{{{_HP}}}drawText")
+         is not None else None)
+        or box.find(f"{{{_HP}}}sz").get("width", "0")
+    )
+    need = 0
+    for p in paras:
+        pitch, glyph = _box_line_metrics(p)
+        lsa = p.find(f"{{{_HP}}}linesegarray")
+        if lsa is not None:
+            p.remove(lsa)
+        texts = list(p.iter(f"{{{_HP}}}t"))
+        whole = "".join(t.text or "" for t in texts)
+        if "{{" in whole and any(
+            tok in whole and not any(tok in (t.text or "") for t in texts)
+            for tok in (TITLE_BOX_TOKEN, *_TITLE_BOX_FIELDS)
+        ):
+            # a token split across text nodes (Hangul re-saving the prototype splits
+            # runs): gather the paragraph's text into its first node
+            texts[0].text = whole
+            for t in texts[1:]:
+                t.text = ""
+        for t in texts:
+            if t.text:
+                t.text = t.text.replace(TITLE_BOX_TOKEN, "")
+        content = ""
+        if label_token in whole:
+            for t in texts:
+                if t.text and label_token in t.text:
+                    t.text = t.text.replace(label_token, label)
+            content += label
+        if "{{title}}" in whole:
+            host = next(t for t in texts if t.text and "{{title}}" in t.text)
+            if run_writer is not None and title:
+                # the title runs go where {{title}} was: text and nodes after it in
+                # its run move to a run of the same char shape after the title
+                before, after = host.text.split("{{title}}", 1)
+                host.text = before
+                run = host.getparent()
+                tail = ET.Element(run.tag, dict(run.attrib))
+                trailing = list(host.itersiblings())
+                if after:
+                    ET.SubElement(tail, f"{{{_HP}}}t").text = after
+                for node in trailing:
+                    tail.append(node)
+                n_before = len(p)
+                run_writer(_CaptionParaAdapter(p), title, run.get("charPrIDRef"))
+                new_runs = list(p)[n_before:]
+                anchor = run
+                for r in [*new_runs, tail] if len(tail) else new_runs:
+                    anchor.addnext(r)
+                    anchor = r
+            else:
+                host.text = host.text.replace("{{title}}", unmask_escapes(title or ""))
+            content += plain_text(title or "")
+        if content or whole:
+            em = width / glyph if glyph else 1
+            need += pitch * _wrapped_lines(content, em) if content else pitch
+    _grow_box(box, need)
+    return box
+
+
 def _style_cell(
     cell, zone: Zone, col: int, ncols: int, text: str, text_writer=None,
     *, para_resolver=None,
@@ -1830,9 +2023,13 @@ def _build_summary_box(
 def _build_table(
     doc, section, block: TableBlock, fmt, body_style, body_para, ref_el, chapter=None,
     *, equal_columns: bool = False, text_writer=None, para_resolver=None,
-    run_writer=None,
+    run_writer=None, title_box=None,
 ):
     """Create a table sized to *block*, styled by *fmt*'s zones, and fill its cells.
+
+    With *title_box* (the template's table-title box prototype, #82) a captioned table
+    gets a filled copy of that box beside it, in the table's own paragraph, instead of
+    an ``<hp:caption>``.
 
     Each row band picks a zone (header / interior body / last body row), and within a
     row the border fill is chosen by column position (first / interior / last) so the
@@ -1926,7 +2123,23 @@ def _build_table(
             note_sz.set("height", seed)
 
     # caption "<표 N-M> {title}" cloned from the reference (auto-number + 표제목 style)
-    if block.caption and (ref_el is None or ref_el.find(f"{{{_HP}}}caption") is None):
+    if block.caption and title_box is not None:
+        # the box sits in the table's paragraph, anchored to it (vertRelTo PARA), so it
+        # starts level with the table whatever page the table lands on
+        anchor = title_box.find(f"{{{_HP}}}pos")
+        box = _title_box(
+            title_box, f"<{block.caption_label or '표'}>", block.caption,
+            shape_id=int(table.element.get("id") or 0) + 1, run_writer=run_writer,
+            label_token=(
+                SERIAL_LABEL_TOKEN if SERIAL_LABEL_TOKEN in _rect_text(title_box) else "{{label}}"
+            ),
+        )
+        pos = box.find(f"{{{_HP}}}pos")
+        if anchor is not None and pos is not None:
+            pos.set("vertRelTo", "PARA")
+            pos.set("vertOffset", "0")
+        table.element.addprevious(box)
+    elif block.caption and (ref_el is None or ref_el.find(f"{{{_HP}}}caption") is None):
         # the template has no captioned reference table (정책이슈브리프): a literal
         # "<표 Ⅱ-1> title" body-style caption instead of silently dropping it
         cap = _figure_caption(
@@ -2759,6 +2972,8 @@ def fill_from_markdown(
     literal_bullets: bool = False,
     base_dir: Path | str | None = None,
     lead_chapter: str | None = None,
+    caption_box: bool = True,
+    table_numbering: str | None = None,
 ) -> AuthorResult:
     """Fill a template from Markdown, styled with its own outline styles.
 
@@ -2884,6 +3099,28 @@ def fill_from_markdown(
     if figure_cap_src is None and ref_element_copy is not None:
         figure_cap_src = ref_element_copy.find(f"{{{_HP}}}caption")
     figure_para_cache: dict[str, str] = {}
+    # 표 제목 글상자 원형 (#82): copied now, the prototype is dropped at the end
+    title_box_src = _find_title_box(doc)
+    title_box_proto = (
+        copy.deepcopy(title_box_src) if title_box_src is not None and caption_box else None
+    )
+    # table numbers: "<표 Ⅱ-1>" per chapter, or one "<표 N>" sequence through the
+    # document when the template's title box asks for it ({{label:serial}}) or the
+    # caller does (table_numbering="serial"; "chapter" overrides the template)
+    if table_numbering not in (None, "serial", "chapter"):
+        raise ValueError(f"table_numbering must be 'serial' or 'chapter', not {table_numbering!r}")
+    table_serial = table_numbering == "serial" or (
+        table_numbering is None and title_box_src is not None
+        and SERIAL_LABEL_TOKEN in _rect_text(title_box_src)
+    )
+    if title_box_proto is not None:
+        # a title wraps in the narrow box: justified, its short lines spread their words
+        # across the box, so the box paragraphs are left-aligned
+        box_para_cache: dict[str, str] = {}
+        for bp in title_box_proto.iter(f"{{{_HP}}}p"):
+            left = _left_para_pr(doc, bp.get("paraPrIDRef"), box_para_cache)
+            if left is not None:
+                bp.set("paraPrIDRef", left)
 
     # headings need a linesegarray cloned from a real same-style heading, or Hangul
     # demotes the 2nd+ authored heading to body (see docs/author-backlog.md item C)
@@ -3116,6 +3353,8 @@ def fill_from_markdown(
     _resolve_cross_refs(
         blocks, chapter_label(), result.warnings, figure_start=_count_figures(doc),
         per_chapter=per_chapter, lead_chapter=lead_chapter,
+        table_serial=table_serial,
+        table_start=_count_titled_tables(doc) if table_serial else 0,
     )
     if any(isinstance(b, TableBlock) for b in blocks) and not designated:
         result.warnings.append(
@@ -3199,6 +3438,7 @@ def fill_from_markdown(
                     doc, resolve_para(base, txt), cell_para_cache
                 ),
                 run_writer=add_runs,
+                title_box=title_box_proto,
             )
             place(table.paragraph.element)
             result.placed += 1
@@ -3380,6 +3620,7 @@ def fill_from_markdown(
     # once the final markers and content have settled.
     if strip_table_token:
         _drop_reference_tables(doc)
+        _drop_title_box_prototypes(doc)
         _drop_figure_template_paragraphs(doc)
         if designated and ref_element is not None and ref_element.getparent() is not None:
             _strip_table_token(ref_element)
@@ -3417,6 +3658,8 @@ def fill_sections(
     literal_bullets: bool = False,
     base_dir: Path | str | None = None,
     lead_chapters: dict[str, str] | None = None,
+    caption_box: bool = True,
+    table_numbering: str | None = None,
 ) -> AuthorResult:
     """Fill several named markers, each from its own Markdown part.
 
@@ -3456,6 +3699,8 @@ def fill_sections(
                 literal_bullets=literal_bullets,
                 base_dir=base_dir,
                 lead_chapter=(lead_chapters or {}).get(token),
+                caption_box=caption_box,
+                table_numbering=table_numbering,
             )
             agg.placed += res.placed
             agg.figures += res.figures
@@ -3473,6 +3718,7 @@ def fill_sections(
     doc = _det.open_document(str(final_out))
     n = _strip_unfilled_markers(doc)
     _drop_reference_tables(doc)
+    _drop_title_box_prototypes(doc)
     _drop_figure_template_paragraphs(doc)
     _update_preview_parts(doc)
     leftovers = _find_residual_tokens(doc)
@@ -3616,6 +3862,8 @@ def build_report(
         chapter=data.get("chapter"),
         table_template=data.get("table_template"),
         equal_columns=data.get("equal_columns", False),
+        caption_box=data.get("caption_box", True),
+        table_numbering=data.get("table_numbering"),
         links=data.get("links", True) if links is None else links,
         blue_links=data.get("blue_links", False) if blue_links is None else blue_links,
         math=data.get("math", True) if math is None else math,

@@ -225,7 +225,9 @@ def test_chapter_captions_keep_the_chapter_label_and_table_caption(tmp_path: Pat
     with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
         s1 = _texts(z, "Contents/section1.xml")
     flat = re.sub(r"\|+", "", s1)
-    assert "<표 Ⅱ-1> " in flat.replace("&lt;", "<").replace("&gt;", ">") and "가상 지표 비교" in flat
+    # the label sits in the table-title box (#82), the title in the box's next paragraph;
+    # the brief numbers tables through the whole document, as published
+    assert "<표 1>" in flat.replace("&lt;", "<").replace("&gt;", ">") and "가상 지표 비교" in flat
     assert "[그림 Ⅱ-1]" in flat and "그림 1]" not in flat
     assert "가상 주석" in flat
 
@@ -260,7 +262,7 @@ def test_later_chapters_in_the_last_section_start_a_page_with_the_ornament(tmp_p
 def test_generated_tables_follow_the_published_table_sample(tmp_path: Path) -> None:
     """#115: the template carries a blanked sample of the published data table; a built
     table copies its borderFill zones, caption (paraPr/charPr) and note row, and the
-    sample itself does not survive the fill."""
+    sample itself does not survive the fill. (Caption path: ``caption_box`` off, #82.)"""
     from lxml import etree
 
     hp = "http://www.hancom.co.kr/hwpml/2011/paragraph"
@@ -286,7 +288,8 @@ def test_generated_tables_follow_the_published_table_sample(tmp_path: Path) -> N
     manifest = tmp_path / "m.json"
     manifest.write_text(
         json.dumps({"template": str(TPL), "output": "out.hwpx",
-                    "parts": {"body": "b.md", "references": "r.md"}}),
+                    "parts": {"body": "b.md", "references": "r.md"},
+                    "caption_box": False}),
         encoding="utf-8",
     )
     result = build_report(manifest)
@@ -296,7 +299,7 @@ def test_generated_tables_follow_the_published_table_sample(tmp_path: Path) -> N
     tbls = list(root.iter(f"{{{hp}}}tbl"))
     assert len(tbls) == 1  # the sample is gone, only the generated table is left
     tbl = tbls[0]
-    assert "".join(t.text or "" for t in tbl.find(f"{{{hp}}}caption").iter(f"{{{hp}}}t")).replace(" ", "") == "<표Ⅱ-1>가상지표비교"
+    assert "".join(t.text or "" for t in tbl.find(f"{{{hp}}}caption").iter(f"{{{hp}}}t")).replace(" ", "") == "<표1>가상지표비교"
     assert tbl.find(f"{{{hp}}}caption").find(f".//{{{hp}}}p").get("paraPrIDRef") == sample_cap_pr
     got = [[tc.get("borderFillIDRef") for tc in tr.findall(f"{{{hp}}}tc")]
            for tr in tbl.findall(f"{{{hp}}}tr")]
@@ -372,3 +375,183 @@ def test_cover_authors_split_into_name_and_affiliation_runs(tmp_path: Path) -> N
         ("1300", "김철수  "), ("1100", "제주연구원 부연구위원\n"),
         ("1300", "이름만"),
     ], got
+
+
+HP = "http://www.hancom.co.kr/hwpml/2011/paragraph"
+
+
+def _box_paras(rect) -> list[str]:
+    return ["".join(t.text or "" for t in p.iter(f"{{{HP}}}t"))
+            for p in rect.findall(f"{{{HP}}}drawText/{{{HP}}}subList/{{{HP}}}p")]
+
+
+def test_template_has_the_table_title_box_prototype() -> None:
+    """#82: the published side title box, blanked to ``{{table_title_box}}{{label}}`` /
+    ``{{title}}`` and anchored to its paragraph, rides with the sample table."""
+    from lxml import etree
+
+    with zipfile.ZipFile(TPL) as z:
+        root = etree.fromstring(z.read("Contents/section1.xml"))
+    host = next(p for p in root.findall(f"{{{HP}}}p") if p.find(f".//{{{HP}}}tbl") is not None)
+    rect = next(host.iter(f"{{{HP}}}rect"))
+    assert _box_paras(rect) == ["{{table_title_box}}{{label:serial}}", "{{title}}"]
+    pos = rect.find(f"{{{HP}}}pos")
+    anchor = (pos.get("vertRelTo"), pos.get("vertOffset"), pos.get("horzRelTo"))
+    assert anchor == ("PARA", "0", "PAPER")
+
+
+def _build_tables(tmp_path: Path, body_tail: str, **extra):
+    from lxml import etree
+
+    body = (
+        FRONT + "# Ⅰ. 들어가며\n\n- 첫째 장 불릿\n\n# Ⅱ. 가상 현황\n\n- 둘째 장 불릿\n\n"
+        + body_tail
+    )
+    (tmp_path / "b.md").write_text(body, encoding="utf-8")
+    (tmp_path / "r.md").write_text(REFS, encoding="utf-8")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(
+        json.dumps({"template": str(TPL), "output": "out.hwpx",
+                    "parts": {"body": "b.md", "references": "r.md"}, **extra}),
+        encoding="utf-8",
+    )
+    result = build_report(manifest)
+    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+        xml = {n: z.read(n).decode() for n in z.namelist() if re.search(r"section\d+\.xml$", n)}
+    return result, etree.fromstring(xml["Contents/section1.xml"].encode()), xml
+
+
+def test_table_titles_go_into_copies_of_the_title_box(tmp_path: Path) -> None:
+    """#82: a captioned table gets a filled copy of the title box in its own paragraph
+    and no <hp:caption>; a table without a caption gets neither; no token survives."""
+    long_title = (
+        "가상 지표를 여러 해에 걸쳐 지역별·부문별로 나누어 비교한 "
+        "꽤 긴 표 제목으로 원형 상자의 높이를 넘김"
+    )
+    result, root, xml = _build_tables(
+        tmp_path,
+        "<표 Ⅱ-1> 가상 지표 비교\n\n| 구분 | 2024 |\n|---|---|\n| 가상 A | 10 |\n\n"
+        f"{long_title}\n| 구분 | 2025 |\n|---|---|\n| 가상 B | 20 |\n\n"
+        "| 캡션 | 없음 |\n|---|---|\n| 1 | 2 |\n",
+    )
+    assert not [w for w in result.warnings if "table_title_box" in w], result.warnings
+    for name, text in xml.items():
+        assert "{{table_title_box}}" not in text and "{{label}}" not in text, name
+    runs = [r for r in root.iter(f"{{{HP}}}run") if r.find(f"{{{HP}}}tbl") is not None]
+    assert len(runs) == 3  # the sample (and its box) went with the fill
+    boxes = [r.findall(f"{{{HP}}}rect") for r in runs]
+    assert [len(b) for b in boxes] == [1, 1, 0]
+    assert all(r.find(f"{{{HP}}}tbl").find(f"{{{HP}}}caption") is None for r in runs)
+    first, second = boxes[0][0], boxes[1][0]
+    assert _box_paras(first) == ["<표 1>", "가상 지표 비교"]
+    assert _box_paras(second) == ["<표 2>", long_title]
+    assert first.getnext() is runs[0].find(f"{{{HP}}}tbl")  # box right before its table
+    assert first.get("id") != second.get("id") and first.get("instid") != second.get("instid")
+    for rect in (first, second):
+        assert not list(rect.iter(f"{{{HP}}}linesegarray"))
+        assert rect.find(f"{{{HP}}}pos").get("vertRelTo") == "PARA"
+    h = lambda r: int(r.find(f"{{{HP}}}sz").get("height"))  # noqa: E731
+    assert h(second) > h(first)  # a title longer than the prototype holds grows the box
+
+
+def test_caption_box_off_keeps_the_caption(tmp_path: Path) -> None:
+    _, root, _ = _build_tables(
+        tmp_path, "<표 Ⅱ-1> 가상 지표 비교\n\n| 구분 | 2024 |\n|---|---|\n| 가상 A | 10 |\n",
+        caption_box=False,
+    )
+    run = next(r for r in root.iter(f"{{{HP}}}run") if r.find(f"{{{HP}}}tbl") is not None)
+    assert run.find(f"{{{HP}}}rect") is None
+    assert run.find(f"{{{HP}}}tbl").find(f"{{{HP}}}caption") is not None
+
+
+def _proto_rect(paras: list[list[str]]):
+    """A minimal text-box prototype: one paragraph per list, one run per string."""
+    from lxml import etree
+
+    ps = "".join(
+        '<hp:p paraPrIDRef="0" styleIDRef="0">'
+        + "".join(f'<hp:run charPrIDRef="0"><hp:t>{t}</hp:t></hp:run>' for t in runs)
+        + "</hp:p>"
+        for runs in paras
+    )
+    return etree.fromstring(
+        f'<hp:rect xmlns:hp="{HP}" id="1" instid="2"><hp:sz width="9451" height="3000"/>'
+        f'<hp:drawText lastWidth="9451"><hp:subList>{ps}</hp:subList></hp:drawText></hp:rect>'
+    )
+
+
+def test_title_box_tokens_split_across_runs_are_still_filled() -> None:
+    """Re-saving the prototype in Hangul may split a token over runs (#146 review)."""
+    from hwp_agent.ops.author import _title_box
+
+    proto = _proto_rect([["{{table_title", "_box}}{{la", "bel}}"], ["{{tit", "le}}"]])
+    box = _title_box(proto, "<표 Ⅱ-1>", "가상 제목", shape_id=10)
+    assert _box_paras(box) == ["<표 Ⅱ-1>", "가상 제목"]
+
+
+def test_table_of_tables_lists_tables_titled_by_a_title_box() -> None:
+    """A table titled by the box (no <hp:caption>) still gets its 표 차례 entry, linked
+    to the table (#146 review)."""
+    from lxml import etree
+
+    from hwp_agent.ops.toc import _caption_entries
+
+    run = etree.fromstring(
+        f'<hp:run xmlns:hp="{HP}"><hp:rect id="5"><hp:drawText><hp:subList>'
+        '<hp:p><hp:run><hp:t>&lt;표 Ⅱ-1&gt;</hp:t></hp:run></hp:p>'
+        '<hp:p><hp:run><hp:t>가상 지표 비교</hp:t></hp:run></hp:p>'
+        '</hp:subList></hp:drawText></hp:rect>'
+        '<hp:tbl id="7" numberingType="TABLE"/></hp:run>'
+    )
+    entry = _caption_entries(run.find(f"{{{HP}}}tbl"), "table", {})
+    assert entry is not None and entry.text == "<표 Ⅱ-1> 가상 지표 비교" and entry.target_id == "7"
+    bare = etree.fromstring(
+        f'<hp:run xmlns:hp="{HP}"><hp:tbl id="8" numberingType="TABLE"/></hp:run>'
+    )
+    assert _caption_entries(bare.find(f"{{{HP}}}tbl"), "table", {}) is None
+
+
+def test_brief_table_numbers_run_through_the_document(tmp_path: Path) -> None:
+    """The brief's box declares {{label:serial}}: "<표 1>", "<표 2>" across chapters
+    (sections) and untitled tables take no number; manifest "table_numbering":
+    "chapter" brings back "<표 Ⅱ-1>"."""
+    tbl = "| 구분 | 값 |\n|---|---|\n| 가 | 1 |\n\n"
+    body = (
+        FRONT + "# Ⅰ. 들어가며\n\n- 첫째 장 불릿\n\n<표> 가상 첫 표\n" + tbl
+        + "# Ⅱ. 가상 현황\n\n- 둘째 장 불릿\n\n" + tbl
+        + "<표> 가상 둘째 표\n" + tbl + "# Ⅲ. 가상 분석\n\n- 셋째\n\n<표> 가상 셋째 표\n" + tbl
+    )
+    (tmp_path / "b.md").write_text(body, encoding="utf-8")
+    (tmp_path / "r.md").write_text(REFS, encoding="utf-8")
+
+    def labels(**extra) -> list[str]:
+        from lxml import etree
+
+        manifest = tmp_path / "m.json"
+        manifest.write_text(json.dumps({
+            "template": str(TPL), "output": "out.hwpx",
+            "parts": {"body": "b.md", "references": "r.md"}, **extra,
+        }), encoding="utf-8")
+        build_report(manifest)
+        out = []
+        with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
+            for n in ("Contents/section0.xml", "Contents/section1.xml", "Contents/section2.xml"):
+                root = etree.fromstring(z.read(n))
+                out += [_box_paras(r)[0] for r in root.iter(f"{{{HP}}}rect")
+                        if _box_paras(r) and _box_paras(r)[0].startswith("<표")]
+        return out
+
+    assert labels() == ["<표 1>", "<표 2>", "<표 3>"]
+    assert labels(table_numbering="chapter") == ["<표 Ⅰ-1>", "<표 Ⅱ-2>", "<표 Ⅲ-1>"]
+
+
+def test_title_runs_go_where_the_title_field_is() -> None:
+    """Text after {{title}} in the same paragraph stays after the title (#146 review)."""
+    from hwp_agent.ops.author import _title_box
+
+    def writer(adapter, text, char):
+        adapter.add_run(text, char_pr_id_ref=char)
+
+    proto = _proto_rect([["{{table_title_box}}{{label}} {{title}} (단위: 명)"], ["끝"]])
+    box = _title_box(proto, "<표 1>", "인구", shape_id=10, run_writer=writer)
+    assert _box_paras(box) == ["<표 1> 인구 (단위: 명)", "끝"]

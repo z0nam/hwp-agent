@@ -1,0 +1,37 @@
+hwp-agent
+Copyright 2026 Namun Cho
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------
+
+The following components are not stored in this repository's source tree but are
+built, bundled or downloaded by its scripts and release artifacts.
+
+hwp2hwpx — HWP 5.x to HWPX converter
+  https://github.com/neolord0/hwp2hwpx
+  Copyright neolord0. Licensed under the Apache License, Version 2.0.
+  Built by scripts/bootstrap.sh into vendor/hwp2hwpx.jar and shipped in the
+  converter-jar release, together with its runtime dependencies below.
+  Classes overlaid from scripts/patches/ are modifications of hwplib.
+
+hwplib — HWP 5.x reader/writer library
+  https://github.com/neolord0/hwplib
+  Copyright neolord0. Licensed under the Apache License, Version 2.0.
+
+hwpxlib — HWPX reader/writer library
+  https://github.com/neolord0/hwpxlib
+  Copyright neolord0. Licensed under the Apache License, Version 2.0.
+
+python-hwpx — pure-Python HWPX library (runtime dependency)
+  https://github.com/airmang/python-hwpx
+  Licensed under the Apache License, Version 2.0.
+
+rhwp — HWP/HWPX renderer (downloaded by `hwp-agent setup`, not bundled)
+  https://github.com/edwardkim/rhwp
+  Licensed under the MIT License; its LICENSE is installed alongside the binary.
+
+Optional extras (installed only on request, e.g. `.[verify]`) carry their own
+licenses; see each package's metadata.

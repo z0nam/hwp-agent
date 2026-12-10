@@ -241,7 +241,7 @@ def test_toc_false_keeps_the_template(tmp_path: Path) -> None:
     res, out = _build(tmp_path, toc=False)
     assert res.toc is None
     texts = _texts(_sections(out)["Contents/section1.xml"])
-    assert any("세계경제" in t for t in texts)
+    assert "Ⅰ. 장 제목" in texts  # the form's neutral 목차 sample is left as is
 
 
 def test_cli_no_toc(tmp_path: Path, capsys) -> None:

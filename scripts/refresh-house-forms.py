@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -45,9 +46,29 @@ REPO = Path(__file__).resolve().parents[1]
 # 가져온다 — launchd 백그라운드는 FileProvider 마운트를 못 서비스해 open()이 무한
 # 대기하기 때문. works 는 서비스계정 위임 API 라 헤드리스·이식 가능.
 WORKS_BIN = "works"  # PATH(~/.local/bin/works)
-WORKS_SD = "@WORKS_SD_REDACTED"  # 공유드라이브 "0.서식(과제 관련)"
-# 폴더 "연구보고서(유형별) 서식 및 보도자료 서식"
-WORKS_FOLDER_ID = "WORKS_FOLDER_ID_REDACTED"
+# 원내 드라이브 ID 는 저장소에 두지 않는다 — 환경변수나 설정 파일(JSON: works_sd, works_folder_id)로.
+#   HWP_AGENT_FORMS_WORKS_SD        공유드라이브 ID (예: "@2001…")
+#   HWP_AGENT_FORMS_WORKS_FOLDER_ID 서식 폴더 ID
+FORMS_CONFIG_PATH = Path.home() / ".config/hwp-agent/refresh-forms.json"
+
+
+def _forms_setting(env: str, key: str) -> str:
+    value = os.environ.get(env)
+    if not value and FORMS_CONFIG_PATH.exists():
+        value = json.loads(FORMS_CONFIG_PATH.read_text(encoding="utf-8")).get(key)
+    if not value:
+        sys.exit(f"{env} 또는 {FORMS_CONFIG_PATH} 의 {key} 를 설정하세요")
+    return value
+
+
+def _works_sd() -> str:
+    return _forms_setting("HWP_AGENT_FORMS_WORKS_SD", "works_sd")
+
+
+def _works_folder_id() -> str:
+    return _forms_setting("HWP_AGENT_FORMS_WORKS_FOLDER_ID", "works_folder_id")
+
+
 # 대상 서식 (인용표기방법.hwp 는 채우는 서식이 아니라 제외). 개정되면 여기 갱신.
 TARGETS = [
     "기반과제_서식.hwpx",
@@ -96,7 +117,9 @@ def _works(args: list[str]) -> str:
 
 def list_sources() -> dict[str, dict]:
     """WORKS 폴더의 파일 → {fileName: {fileId, modifiedTime}}. 개정 시그널=modifiedTime."""
-    data = json.loads(_works(["ls", "--sd", WORKS_SD, WORKS_FOLDER_ID, "--json"]))
+    data = json.loads(
+        _works(["ls", "--sd", _works_sd(), _works_folder_id(), "--json"])
+    )
     files = data if isinstance(data, list) else data.get("files", [])
     return {
         f["fileName"]: {"fileId": f["fileId"], "modifiedTime": f["modifiedTime"]}
@@ -106,7 +129,7 @@ def list_sources() -> dict[str, dict]:
 
 
 def download_source(file_id: str, dest: Path) -> None:
-    _works(["download", "--sd", WORKS_SD, "-o", str(dest), file_id])
+    _works(["download", "--sd", _works_sd(), "-o", str(dest), file_id])
 
 
 def load_config(name: str) -> dict:

@@ -119,8 +119,10 @@ rm ~/Library/LaunchAgents/re.ji.hwp-agent.refresh-forms.plist
 
 - **상태파일**(개정 감지 기준): `~/.local/share/hwp-agent/house-forms.state.json`
   — 소스별 마지막 초벌구이 시점의 WORKS `modifiedTime`. 지우면 전부 다시 굽는다.
-- **소스 접근**: `works` CLI(서비스계정 위임). 공유드라이브 `WORKS_SD`, 폴더
-  `WORKS_FOLDER_ID`, 대상 `TARGETS` 는 스크립트 상단. 인증은 works 설정
+- **소스 접근**: `works` CLI(서비스계정 위임). 공유드라이브·폴더 ID 는 저장소에 두지 않고
+  환경변수 `HWP_AGENT_FORMS_WORKS_SD`·`HWP_AGENT_FORMS_WORKS_FOLDER_ID` 또는
+  `~/.config/hwp-agent/refresh-forms.json`(`works_sd`·`works_folder_id`)로 준다. 대상 `TARGETS` 는
+  스크립트 상단. 인증은 works 설정
   (`~/.config/ji-works/.env` 등, `works doctor` 로 점검).
 - **로그**: `~/.local/share/hwp-agent/refresh-forms.log` (+ launchd stdout
   `refresh-forms.launchd.log`).

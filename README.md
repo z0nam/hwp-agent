@@ -108,9 +108,12 @@ Everything above works without these. They matter only when hwp-agent has to
 know **how Hangul lays a document out** — `fit tails`/`fit pages` on a document never saved
 in Hangul (e.g. a fresh `write` output), and `pdf`/`docx`/`verify`. hwp-agent picks, in order:
 
-1. **hwp2pdf-cli** (`pdf`, `docx`, `verify` only) — Hangul itself on *this* Windows
-   PC, through the CLI of the separate [hwp2pdf](https://github.com/z0nam/hwp2pdf)
-   project. No server, no token. Found as `$HWP2PDF_CLI`, else `hwp2pdf-cli` on
+1. **hwp2pdf-cli** — Hangul itself on *this* Windows PC, through the CLI of the
+   separate [hwp2pdf](https://github.com/z0nam/hwp2pdf) project. The main path: JRI
+   PCs nearly all have Hangul. No server, no token. `fit tails`/`fit pages` use it to
+   re-save the HWPX (`--resave-hwpx`) only when the installed CLI has that option
+   (hwp2pdf with z0nam/hwp2pdf#14); an older CLI is noted
+   (`hwp2pdf-cli가 구버전 …`) and the server is used as before. Found as `$HWP2PDF_CLI`, else `hwp2pdf-cli` on
    `PATH` (the hwp2pdf installer adds it). Needs a logged-in desktop session: run
    over SSH (session 0) Hangul's COM server does not start and the CLI fails after
    about two minutes, so hwp-agent moves on to the next engine.
@@ -123,7 +126,7 @@ in Hangul (e.g. a fresh `write` output), and `pdf`/`docx`/`verify`. hwp-agent pi
    `fit pages` judges page by page the same way: pages Hangul laid out are judged
    on Hangul's layout, the rest with rhwp, and each page shows `[한글]` or `[rhwp]`.
 3. **rhwp** — a stand-alone renderer. Runs anywhere, but its line breaks can
-   differ from Hangul's; results are labelled `rhwp 조판 기준(한글과 다를 수 있음)`,
+   differ from Hangul's; results are labelled `rhwp 추정 조판(한글을 쓸 수 없어 대신 판정 — 한글과 다를 수 있음)`,
    and a `pdf` rendered by it adds `참고: rhwp 근사 렌더(미리보기용) …`. Found as
    `$RHWP_BIN`, else `rhwp` on `PATH`, else the copy `hwp-agent setup` downloaded.
 4. **none** — `fit tails`/`fit pages` print `판정 엔진 없음` with the reason for each
@@ -147,7 +150,7 @@ Setup, by situation:
 
 | You are on | Do this |
 |---|---|
-| Windows PC with hwp2pdf installed | Nothing for `pdf`/`docx`/`verify`: hwp-agent runs `hwp2pdf-cli` from `PATH` (or `$HWP2PDF_CLI`). For `fit tails` also run `hwp2pdf-cli.exe serve --init` (or its scheduled task); hwp-agent then finds `127.0.0.1:17650` and the token `serve --init` saved. Used only while Hangul is closed. |
+| Windows PC with hwp2pdf installed | Nothing: hwp-agent runs `hwp2pdf-cli` from `PATH` (or `$HWP2PDF_CLI`) for `pdf`/`docx`/`verify`, and for `fit tails`/`fit pages` too once hwp2pdf has `--resave-hwpx` (the report then says `한글 조판(이 PC의 한글로 다시 저장한 HWPX)`). With an older hwp2pdf, `fit tails` needs `hwp2pdf-cli.exe serve --init` (or its scheduled task) as before; hwp-agent then finds `127.0.0.1:17650` and the token `serve --init` saved. Used only while Hangul is closed. |
 | Any PC, shared conversion server | Create `~/.config/hwp-agent/hwp2pdf.json` from [`examples/hwp2pdf.example.json`](examples/hwp2pdf.example.json): `server_url`, and the token in a file named by `token_file` (mode 600) or in `$HWP2PDF_TOKEN`. Never put the token in the JSON or a repo. |
 | No server, or Hangul open | rhwp: `hwp-agent setup` downloads the pinned build (below). Or put any rhwp on `PATH` / set `$RHWP_BIN`. |
 

@@ -612,7 +612,7 @@ def test_cli_fit_tails_no_engine_json(capsys, no_rhwp) -> None:
 def test_cli_fit_tails_reports_engine(capsys, fake_hwp2pdf, no_rhwp) -> None:
     ret = main(["fit", "tails", str(SAMPLE), "--dry-run"])
     assert ret == 0
-    assert "[판정: hwp2pdf 한글 조판" in capsys.readouterr().out
+    assert "[판정: 한글 조판(hwp2pdf 서버의 한글로 다시 저장한 HWPX)" in capsys.readouterr().out
 
 
 def test_write_fit_tails_without_engine_warns_and_writes(

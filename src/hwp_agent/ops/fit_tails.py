@@ -18,6 +18,7 @@ from lxml import etree
 
 from .._subproc import decode
 from ..render.config import resolve_hwp2pdf_config
+from ..render.local_hwp2pdf import LocalHwp2PdfBackend
 from ..render.remote_hwp2pdf import Hwp2PdfClient, Hwp2PdfError
 from ..render.rhwp import resolve_rhwp, rhwp_search_desc
 from .container import _rewrite_zip_preserving
@@ -664,12 +665,23 @@ def _detect_with_rhwp(
 
 
 #: Which layout a detection was judged on (``TailFitDetection.engine``).
+#: ``hwp2pdf`` = Hangul re-saved the HWPX — on this PC (hwp2pdf-cli) or on the
+#: hwp2pdf server; :attr:`TailFitDetection.resaved_by` says which (#72).
 ENGINE_LABELS = {
     "document": "문서에 저장된 한글 조판(linesegarray)",
-    "hwp2pdf": "hwp2pdf 한글 조판(다시 저장한 HWPX)",
-    "rhwp": "rhwp 조판 기준(한글과 다를 수 있음)",
+    "hwp2pdf": "한글 조판(다시 저장한 HWPX)",
+    "rhwp": "rhwp 추정 조판(한글을 쓸 수 없어 대신 판정 — 한글과 다를 수 있음)",
     "none": "판정 엔진 없음",
 }
+
+#: who re-saved the HWPX, for labels ("이 PC의 한글로 다시 저장한 HWPX")
+RESAVED_BY = {"hwp2pdf-cli": "이 PC의 한글", "hwp2pdf": "hwp2pdf 서버의 한글"}
+
+
+def engine_label(engine: str, resaved_by: str = "") -> str:
+    if engine == "hwp2pdf" and resaved_by:
+        return f"한글 조판({resaved_by}로 다시 저장한 HWPX)"
+    return ENGINE_LABELS[engine]
 
 
 @dataclass
@@ -689,6 +701,8 @@ class TailFitDetection:
     engine: str  # "document" | "hwp2pdf" | "rhwp" | "none"
     notes: list[str]
     counts: dict[str, int] = field(default_factory=dict)
+    #: engine "hwp2pdf": whose Hangul re-saved it (:data:`RESAVED_BY`), else ""
+    resaved_by: str = ""
 
     @property
     def judged(self) -> bool:
@@ -713,23 +727,73 @@ class TailFitDetection:
 
     @property
     def engine_label(self) -> str:
-        label = ENGINE_LABELS[self.engine]
+        label = engine_label(self.engine, self.resaved_by)
         return f"{label} — 문단 {self.coverage}" if self.coverage else label
 
 
-def usable_hwp2pdf(
-    hwp2pdf: Hwp2PdfClient | None, use_hwp2pdf: bool, notes: list[str]
-) -> Hwp2PdfClient | None:
-    """The hwp2pdf client to judge with, or None with the reason added to *notes*.
+class HangulResaver:
+    """Re-saves an HWPX through Hangul (#72): this PC's ``hwp2pdf-cli`` first, then
+    the hwp2pdf server. Duck-types :meth:`Hwp2PdfClient.convert` for
+    :func:`hwp2pdf_resave_sections`.
 
-    Skipped when told not to, not configured, unreachable, or the node overlaps
-    a running Hangul / queued job (#61) — never forced.
+    Hangul on this PC is the main path (JRI PCs have it); the server is the
+    fallback. A local failure — Hangul open (busy, never disturbed), start
+    failure, old CLI — is noted once and the rest of the run uses the server, so
+    a slow COM failure is not paid again per measurement. A server that is not
+    configured or overlaps a running Hangul is noted and raises
+    :class:`Hwp2PdfError`, which callers treat as "move on to rhwp".
     """
-    if not use_hwp2pdf:
-        notes.append("hwp2pdf 미사용 — 호출하지 않도록 지정됨")
-        return None
+
+    def __init__(
+        self,
+        local: LocalHwp2PdfBackend | None,
+        server: Hwp2PdfClient | None,
+        notes: list[str],
+        server_factory=None,
+    ) -> None:
+        self.local = local
+        self._server = server
+        self._server_factory = server_factory
+        # a server-only resaver comes from usable_hwp2pdf with a checked client;
+        # with a local CLI the server is checked only if the CLI fails
+        self._server_checked = local is None
+        self.notes = notes
+        self.used: list[str] = []  # "hwp2pdf-cli" / "hwp2pdf", in first-use order
+
+    @property
+    def resaved_by(self) -> str:
+        return "·".join(RESAVED_BY[u] for u in self.used)
+
+    def _mark(self, name: str) -> None:
+        if name not in self.used:
+            self.used.append(name)
+
+    def _server_client(self) -> Hwp2PdfClient:
+        if not self._server_checked:
+            self._server_checked = True
+            self._server = _usable_server(self._server, self.notes, self._server_factory)
+        if self._server is None:
+            raise Hwp2PdfError("이 PC의 한글도 hwp2pdf 서버도 쓸 수 없음")
+        return self._server
+
+    def convert(self, src: Path, out: Path, fmt: str = "hwpx") -> None:
+        if self.local is not None:
+            result = self.local.render(Path(src), Path(out), fmt=fmt)
+            if result.ok:
+                self._mark("hwp2pdf-cli")
+                return
+            self.notes.append(f"이 PC의 한글(hwp2pdf-cli) 미사용 — {result.stderr}")
+            self.local = None
+        self._server_client().convert(src, out, fmt)
+        self._mark("hwp2pdf")
+
+
+def _usable_server(
+    hwp2pdf: Hwp2PdfClient | None, notes: list[str], factory=None
+) -> Hwp2PdfClient | None:
+    """The hwp2pdf server client, or None with the reason added to *notes*."""
     try:
-        client = hwp2pdf or Hwp2PdfClient(resolve_hwp2pdf_config())
+        client = hwp2pdf or (factory or (lambda: Hwp2PdfClient(resolve_hwp2pdf_config())))()
     except ValueError as exc:  # malformed hwp2pdf.json: hwp2pdf is unavailable
         notes.append(f"hwp2pdf 미사용 — 설정 오류: {exc}")
         return None
@@ -740,8 +804,34 @@ def usable_hwp2pdf(
     return client
 
 
+def usable_hwp2pdf(
+    hwp2pdf: Hwp2PdfClient | None,
+    use_hwp2pdf: bool,
+    notes: list[str],
+    local: LocalHwp2PdfBackend | None = None,
+) -> HangulResaver | None:
+    """The Hangul re-saver to judge with, or None with the reasons added to *notes*.
+
+    Order (#72): this PC's Hangul through ``hwp2pdf-cli`` → the hwp2pdf server.
+    The CLI is used only if it can re-save HWPX (``--resave-hwpx``); an older or
+    absent one leaves the server path exactly as before (#61). Skipped when told
+    not to, not configured, unreachable, or Hangul is open — never forced.
+    """
+    if not use_hwp2pdf:
+        notes.append("hwp2pdf 미사용 — 호출하지 않도록 지정됨")
+        return None
+    local = local or LocalHwp2PdfBackend()
+    if local.is_available():  # Windows with hwp2pdf-cli; quietly absent otherwise
+        st = local.resave_status()
+        if st.usable:
+            return HangulResaver(local, hwp2pdf, notes)
+        notes.append(f"이 PC의 한글(hwp2pdf-cli) 미사용 — {st.reason}")
+    client = _usable_server(hwp2pdf, notes)
+    return None if client is None else HangulResaver(None, client, notes)
+
+
 def hwp2pdf_resave_sections(
-    client: Hwp2PdfClient, src: Path, section_names: list[str]
+    client: Hwp2PdfClient | HangulResaver, src: Path, section_names: list[str]
 ) -> dict[str, bytes]:
     """Re-save *src* through hwp2pdf (Hangul) and return the re-saved section
     XML blobs. The re-saved file is only measured, never returned."""
@@ -757,7 +847,7 @@ def hwp2pdf_resave_sections(
 
 
 def _hwp2pdf_linesegs(
-    client: Hwp2PdfClient, src: Path, section_names: list[str]
+    client: Hwp2PdfClient | HangulResaver, src: Path, section_names: list[str]
 ) -> dict[str, list[tuple[str, list]]]:
     """Re-save *src* through hwp2pdf (Hangul) and read back each paragraph's
     ``(text, linesegs)`` per section, in document order."""
@@ -895,10 +985,12 @@ def detect_tail_fits_with_engine(
 
     1. Every eligible paragraph has a Hangul-saved linesegarray → judge on it
        (verified with rhwp when available), as before.
-    2. Otherwise → re-save the document as HWPX through hwp2pdf (Hangul) and
-       judge on the linesegarray Hangul wrote. hwp2pdf is skipped when it is not
-       configured, unreachable, or the node overlaps a running Hangul / queued job.
-    3. Otherwise → rhwp's own layout ("rhwp 조판 기준", may differ from Hangul).
+    2. Otherwise → re-save the document as HWPX through Hangul and judge on the
+       linesegarray Hangul wrote: this PC's Hangul (``hwp2pdf-cli --resave-hwpx``)
+       first, then the hwp2pdf server (#72). Each is skipped with a note when it
+       cannot be used — Hangul open on that machine (never disturbed), an old
+       CLI, not configured, unreachable, a queued job.
+    3. Otherwise → rhwp's own layout ("rhwp 추정 조판", may differ from Hangul).
     4. Otherwise → ``engine="none"``: nothing judged, nothing to apply.
 
     Only the original document is ever modified by :func:`apply_tail_fits`; the
@@ -917,6 +1009,8 @@ def detect_tail_fits_with_engine(
     eligible = _eligible_paragraphs(header_xml, section_blobs, include_footnotes)
     resolved_rhwp = resolve_rhwp(rhwp_bin)
 
+    client: HangulResaver | None = None
+
     def done(
         cands: list[TailFitCandidate],
         engine: str,
@@ -924,7 +1018,8 @@ def detect_tail_fits_with_engine(
         counts: dict[str, int] | None = None,
     ) -> TailFitDetection:
         cands.sort(key=lambda c: (_section_number(c.section), c.para_index))
-        return TailFitDetection(cands, engine, notes, counts or {})
+        by = client.resaved_by if engine == "hwp2pdf" and client is not None else ""
+        return TailFitDetection(cands, engine, notes, counts or {}, by)
 
     if all(e["linesegs"] for e in eligible):
         cands = _detect_saved_layout(

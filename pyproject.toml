@@ -32,6 +32,7 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.6",
     "pymupdf>=1.24",
+    "pillow>=10",
 ]
 # PDF render-quality verification (`hwp-agent verify`): rasterize + vision judge.
 verify = [
@@ -43,10 +44,16 @@ serve = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
     "python-multipart>=0.0.9",
+    "pillow>=10",  # /api/watermark
 ]
 # Local stdio MCP server (`hwp-agent mcp`) for Claude Desktop / Claude Code / Codex.
 mcp = [
     "mcp>=1.2,<2",  # 2.x에서 FastMCP가 MCPServer로 바뀜 — 이식 전까지 1.x 고정
+    "pillow>=10",  # add_watermark
+]
+# `hwp-agent watermark`: draws the text / scales the picture before embedding it.
+watermark = [
+    "pillow>=10",
 ]
 
 [project.scripts]

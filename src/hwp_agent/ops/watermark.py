@@ -50,8 +50,12 @@ WATERMARK_CONTRAST = -50
 #: Defaults of Hangul's print-dialog watermark (registry PrintWatermark, 2026-12-11).
 DEFAULT_SIZE_PT = 80.0
 DEFAULT_ANGLE = -45.0
-DEFAULT_TEXT_TRANSPARENCY = 50  # percent
-DEFAULT_IMAGE_TRANSPARENCY = 70  # percent
+#: Transparency (percent) when the caller gives none. With the 워터마크 효과 it is 0: the
+#: effect already fades the picture, and baking transparency in as well washes it out to
+#: white (Hangul and rhwp both showed nothing, 2026-12-11). Without the effect, text gets
+#: the print dialog's 50%.
+DEFAULT_TEXT_TRANSPARENCY = 50
+DEFAULT_IMAGE_TRANSPARENCY = 0
 DEFAULT_IMAGE_SCALE = 60.0  # percent of the paper width
 DEFAULT_FONT = "함초롬돋움"
 
@@ -295,6 +299,22 @@ def _fade(layer, transparency: float):
     return layer
 
 
+def _bake_on_white(img):
+    """Make every pixel either fully clear or fully opaque, as Hangul needs.
+
+    Hangul does not draw a page-background picture whose pixels are partly transparent
+    (verified 2026-12-11: semi-transparent RGBA → nothing shown; alpha 0/255 → shown).
+    So partial alpha — the transparency and the anti-aliased edges — is baked into the
+    colour by mixing it with white paper, and every inked pixel becomes opaque.
+    """
+    Image, _, _, _ = _pil()
+    mask = img.getchannel("A").point(lambda v: 255 if v else 0)
+    flat = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    flat.alpha_composite(img)
+    flat.putalpha(mask)
+    return flat
+
+
 def _place(layer, canvas: tuple[int, int]) -> bytes:
     Image, _, _, _ = _pil()
     cw, ch = canvas
@@ -304,6 +324,7 @@ def _place(layer, canvas: tuple[int, int]) -> bytes:
                              Image.LANCZOS)
     out = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     out.alpha_composite(layer, ((cw - layer.width) // 2, (ch - layer.height) // 2))
+    out = _bake_on_white(out)
     buf = io.BytesIO()
     out.save(buf, "PNG", optimize=True)
     return buf.getvalue()
@@ -485,8 +506,9 @@ def add_watermark(
 ) -> WatermarkResult:
     """Add a text or picture watermark to every section of ``src`` and write ``output``.
 
-    Exactly one of ``text`` / ``image``. ``transparency`` (percent) defaults to Hangul's
-    print-dialog values: 50 for text, 70 for a picture; ``angle`` defaults to -45° for
+    Exactly one of ``text`` / ``image``. ``transparency`` (percent) defaults to
+    50 for text (Hangul's print dialog) and 0 for a picture (the
+    워터마크 효과 alone fades it, as Hangul's 쪽 배경 does); ``angle`` defaults to -45° for
     text and 0 for a picture. ``effect="watermark"`` applies
     Hangul's 워터마크 효과 (``brightness``/``contrast`` are then ignored). A section
     that already has a page background is refused unless ``force``.
@@ -503,7 +525,10 @@ def add_watermark(
     if angle is None:
         angle = DEFAULT_ANGLE if kind == "text" else 0.0
     if transparency is None:
-        transparency = DEFAULT_TEXT_TRANSPARENCY if kind == "text" else DEFAULT_IMAGE_TRANSPARENCY
+        transparency = (
+            0 if effect == "watermark"
+            else DEFAULT_TEXT_TRANSPARENCY if kind == "text" else DEFAULT_IMAGE_TRANSPARENCY
+        )
     _check_pct("transparency", transparency, 0, 99)
     _check_pct("brightness", brightness, -100, 100)
     _check_pct("contrast", contrast, -100, 100)
@@ -516,6 +541,11 @@ def add_watermark(
 
     src, output = Path(src), Path(output)
     result = WatermarkResult(output=output, kind=kind)
+    if effect == "watermark" and transparency >= 30:
+        result.warnings.append(
+            f"transparency {transparency:g}% on top of the 워터마크 효과 may fade the "
+            "watermark to white; lower it, or use --effect none"
+        )
     rgb = _parse_color(color) if kind == "text" else (0, 0, 0)
     font_path: Path | None = None
     if kind == "text":

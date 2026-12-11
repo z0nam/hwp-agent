@@ -30,6 +30,12 @@ _FONT, _ = find_font(None)
 needs_font = pytest.mark.skipif(_FONT is None, reason="no Korean font on this machine")
 
 
+def _pixels(img) -> list:
+    """Every pixel (Pillow 14 drops getdata for get_flattened_data)."""
+    get = getattr(img, "get_flattened_data", None) or img.getdata
+    return list(get())
+
+
 def _parts(path: Path) -> dict[str, bytes]:
     with zipfile.ZipFile(path) as z:
         return {n: z.read(n) for n in z.namelist()}
@@ -98,8 +104,21 @@ def test_text_watermark_sets_every_section_page_background(tmp_path: Path) -> No
     sec0 = after["Contents/section0.xml"].decode()
     w, h = (int(v) for v in _PAGE_RE.search(sec0).groups())
     assert abs(img.width / img.height - w / h) < 0.005
-    alpha = img.getchannel("A")
-    assert alpha.getextrema() == (0, 128)  # 50% transparent ink on a clear canvas
+    # Hangul skips partly transparent background pixels: alpha is 0 or 255 only. With the
+    # 워터마크 효과 the default transparency is 0, so the ink stays black (the effect fades it).
+    assert set(_pixels(img.getchannel("A"))) == {0, 255}
+    assert min(p[0] for p in _pixels(img) if p[3]) == 0
+    assert not any("fade the watermark" in w for w in res.warnings)
+
+
+@needs_font
+def test_text_transparency_is_baked_toward_white(tmp_path: Path) -> None:
+    res = add_watermark(SAMPLE, tmp_path / "o.hwpx", text="대외비", effect="none")
+    img = Image.open(io.BytesIO(_parts(tmp_path / "o.hwpx")[res.images[0]]))
+    assert set(_pixels(img.getchannel("A"))) == {0, 255}
+    assert 120 <= min(p[0] for p in _pixels(img) if p[3]) <= 135  # 50%: mid-grey
+    loud = add_watermark(SAMPLE, tmp_path / "l.hwpx", text="대외비", transparency=50)
+    assert any("fade the watermark to white" in w for w in loud.warnings)
 
 
 def test_picture_watermark_effect_and_transparency(tmp_path: Path) -> None:
@@ -115,7 +134,15 @@ def test_picture_watermark_effect_and_transparency(tmp_path: Path) -> None:
     assert box is not None
     assert abs((box[2] - box[0]) / img.width - 0.5) < 0.01  # half the page wide, centred
     assert abs((box[0] + box[2]) / 2 - img.width / 2) <= 1
-    assert img.getchannel("A").getextrema()[1] == 255
+    assert set(_pixels(img.getchannel("A"))) == {0, 255}
+    assert (30, 80, 160, 255) in set(_pixels(img))  # no transparency: colour kept as is
+
+    faded = add_watermark(SAMPLE, tmp_path / "f.hwpx", image=_picture(tmp_path),
+                          transparency=50)
+    px = set(_pixels(Image.open(io.BytesIO(_parts(tmp_path / "f.hwpx")[faded.images[0]]))))
+    ink = [p for p in px if p[3]]
+    assert len(ink) == 1  # halfway to white: (30+255)/2, (80+255)/2, (160+255)/2
+    assert all(abs(a - b) <= 1 for a, b in zip(ink[0], (142, 167, 207, 255), strict=True))
 
 
 def test_existing_page_background_is_refused_unless_forced(tmp_path: Path) -> None:

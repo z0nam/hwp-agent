@@ -2094,7 +2094,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="rotation in degrees, as in Hangul's dialog; -45 runs ↗ "
                     "(default: -45 for text, 0 for a picture)")
     wm.add_argument("--transparency", type=float, default=None,
-                    help="percent, 0-99 (default: 50 for text, 70 for a picture)")
+                    help="percent, 0-99 (default: 0 with --effect watermark, which already "
+                    "fades it; else 50 for text, 0 for a picture)")
     wm.add_argument("--scale", type=float, default=60.0,
                     help="picture width as percent of the page width (60)")
     wm.add_argument("--effect", choices=("watermark", "none", "gray", "bw"), default="watermark",

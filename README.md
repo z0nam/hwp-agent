@@ -233,7 +233,10 @@ each section's **page background**, the way Hangul saves 쪽 테두리/배경 �
 '워터마크 효과' (`--effect watermark`, the default; `none`/`gray`/`bw` otherwise): once
 per section, not per page. Hangul's own 인쇄 → 워터마크 is kept in the program settings
 and stamped at print time, so it never reaches someone else's copy; this one does.
-Defaults follow that dialog — 함초롬돋움 80pt, −45° (↗), 50% transparent (a picture 70%).
+Defaults follow that dialog — 함초롬돋움 80pt, −45° (↗). The 워터마크 효과 does the fading, so
+`--transparency` defaults to 0 with it (50 for text with `--effect none`); both together wash
+out to white. Hangul does not draw partly transparent background pixels, so transparency is
+baked into the colour (mixed with white) and pixels are either clear or opaque.
 A page background always sits **behind** the text, so there is no '글 앞으로'. A section
 that already has a page background is refused unless `--force`. Needs Pillow
 (`pip install "hwp-agent[watermark]"`); also `serve` `POST /api/watermark` and MCP

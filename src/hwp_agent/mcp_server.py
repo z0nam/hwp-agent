@@ -153,7 +153,7 @@ def add_watermark(
       text / image — exactly one: the watermark text, or a local picture path.
       font — font name or .ttf path (default 함초롬돋움, else a Korean fallback).
       size — text pt; color — "#RRGGBB"; angle — degrees, -45 runs ↗ (default -45 text / 0 picture).
-      transparency — percent 0-99 (default 50 text / 70 picture).
+      transparency — percent 0-99 (default 0 with the watermark effect; else 50 text / 0 picture).
       scale — picture width, percent of the page width.
       effect — "watermark" (Hangul's 워터마크 효과) | "none" | "gray" | "bw";
         brightness/contrast (-100..100) apply when effect is not "watermark".

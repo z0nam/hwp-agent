@@ -179,7 +179,7 @@ def read_image_size(data: bytes) -> tuple[int, int]:
 
         with Image.open(BytesIO(data)) as im:
             return int(im.width), int(im.height)
-    except ImportError:
+    except Exception:  # noqa: BLE001 - no Pillow, or bytes it rejects: read the header
         pass
     fmt = sniff_format(data)
     if fmt == "png":

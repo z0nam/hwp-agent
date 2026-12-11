@@ -658,6 +658,36 @@ def _cmd_sign(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_watermark(args: argparse.Namespace) -> int:
+    """Add a text or picture watermark as each section's page background (hwp-agent#6)."""
+    import json
+
+    from ..ops.watermark import WatermarkError, add_watermark
+
+    src: Path = args.input
+    out: Path = args.output or src.with_name(f"{src.stem}_워터마크.hwpx")
+    try:
+        result = add_watermark(
+            src, out, text=args.text.replace("\\n", "\n") if args.text is not None else None,
+            image=args.image, font=args.font, size=args.size,
+            color=args.color, angle=args.angle, transparency=args.transparency,
+            scale=args.scale, effect=args.effect, brightness=args.brightness,
+            contrast=args.contrast, position=args.position, force=args.force,
+        )
+    except WatermarkError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result.as_dict(), ensure_ascii=False, indent=2))
+        return 0
+    for w in result.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    if result.replaced:
+        print(f"note: 기존 쪽 배경을 덮어썼습니다 (구역 {result.replaced})", file=sys.stderr)
+    print(f"wrote {out}  ({result.kind} 워터마크, 구역 {len(result.sections)}개)")
+    return 0
+
+
 def _cmd_verify_bands(args: argparse.Namespace) -> int:
     """Deterministic section-band view (issue #10) — no vision model / API key."""
     import json
@@ -2042,6 +2072,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sgn.add_argument("--json", action="store_true", help="emit the result as JSON")
     sgn.set_defaults(func=_cmd_sign)
+
+    wm = sub.add_parser(
+        "watermark",
+        help="add a text or picture watermark to every page (as the page background, "
+        "like 쪽 테두리/배경 → 그림 + 워터마크 효과)",
+    )
+    wm.add_argument("input", type=Path, help="source .hwpx")
+    wm.add_argument(
+        "-o", "--output", type=Path, default=None,
+        help="output .hwpx (default: <input>_워터마크.hwpx alongside the input)",
+    )
+    wm_what = wm.add_mutually_exclusive_group(required=True)
+    wm_what.add_argument("--text", default=None, help="watermark text (\\n for a line break)")
+    wm_what.add_argument("--image", type=Path, default=None, help="watermark picture (PNG/JPG…)")
+    wm.add_argument("--font", default=None,
+                    help="font name or .ttf/.otf path for --text (default: 함초롬돋움)")
+    wm.add_argument("--size", type=float, default=80.0, help="text size in pt (80)")
+    wm.add_argument("--color", default="#000000", help="text color, #RRGGBB (#000000)")
+    wm.add_argument("--angle", type=float, default=None,
+                    help="rotation in degrees, as in Hangul's dialog; -45 runs ↗ "
+                    "(default: -45 for text, 0 for a picture)")
+    wm.add_argument("--transparency", type=float, default=None,
+                    help="percent, 0-99 (default: 50 for text, 70 for a picture)")
+    wm.add_argument("--scale", type=float, default=60.0,
+                    help="picture width as percent of the page width (60)")
+    wm.add_argument("--effect", choices=("watermark", "none", "gray", "bw"), default="watermark",
+                    help="picture effect: Hangul's 워터마크 효과 (default), none, gray, bw")
+    wm.add_argument("--brightness", type=int, default=0,
+                    help="-100..100, used when --effect is not watermark (0)")
+    wm.add_argument("--contrast", type=int, default=0,
+                    help="-100..100, used when --effect is not watermark (0)")
+    wm.add_argument("--position", choices=("paper", "page"), default="paper",
+                    help="fill the whole paper (종이 기준) or the area inside the margins "
+                    "(쪽 기준)")
+    wm.add_argument("--force", action="store_true",
+                    help="overwrite a section's existing page background")
+    wm.add_argument("--json", action="store_true", help="emit the result as JSON")
+    wm.set_defaults(func=_cmd_watermark)
 
     cls = sub.add_parser("classify", help="classify a doc: structured | weak | flat")
     cls.add_argument("file", type=Path, help=".hwpx file")

@@ -126,6 +126,56 @@ def fill_form_from_profile(
     return json.dumps(res.as_dict(), ensure_ascii=False)
 
 
+def add_watermark(
+    path: str,
+    output: str,
+    text: str | None = None,
+    image: str | None = None,
+    font: str | None = None,
+    size: float = 80.0,
+    color: str = "#000000",
+    angle: float | None = None,
+    transparency: float | None = None,
+    scale: float = 60.0,
+    effect: str = "watermark",
+    brightness: int = 0,
+    contrast: int = 0,
+    position: str = "paper",
+    force: bool = False,
+) -> str:
+    """Add a text or picture watermark to every page of an HWPX (as each section's page background).
+
+    Stored like Hangul's 쪽 테두리/배경 → 그림 + 워터마크 효과, so it travels with the
+    file (Hangul's print-dialog watermark does not). Always behind the text.
+
+    Args:
+      path — local .hwpx; output — path for the result.
+      text / image — exactly one: the watermark text, or a local picture path.
+      font — font name or .ttf path (default 함초롬돋움, else a Korean fallback).
+      size — text pt; color — "#RRGGBB"; angle — degrees, -45 runs ↗ (default -45 text / 0 picture).
+      transparency — percent 0-99 (default 50 text / 70 picture).
+      scale — picture width, percent of the page width.
+      effect — "watermark" (Hangul's 워터마크 효과) | "none" | "gray" | "bw";
+        brightness/contrast (-100..100) apply when effect is not "watermark".
+      position — "paper" (whole paper) | "page" (inside the margins).
+      force — overwrite a section's existing page background.
+    Returns: JSON {"output", "kind", "sections", "images", "font", "replaced",
+      "warnings"} or {"error"}.
+    """
+    from .ops.watermark import WatermarkError
+    from .ops.watermark import add_watermark as _add
+
+    try:
+        res = _add(
+            path, output, text=text, image=image, font=font, size=size, color=color,
+            angle=angle, transparency=transparency, scale=scale, effect=effect,
+            brightness=brightness, contrast=contrast, position=position, force=force,
+        )
+    except WatermarkError as exc:
+        return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    return json.dumps(res.as_dict(), ensure_ascii=False)
+
+
 def _build():
     try:
         from mcp.server.fastmcp import FastMCP
@@ -153,6 +203,7 @@ def _build():
         fill_form_slots,
         autofit_table_columns,
         fill_form_from_profile,
+        add_watermark,
     ):
         register(tool)
 

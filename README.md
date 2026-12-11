@@ -222,6 +222,24 @@ signature is personal data: it is read into memory and written only into the out
 purpose — not exposed through `serve` or `mcp`.
 
 ```bash
+# watermark every page — stored in the document (Hangul's print-dialog watermark is not)
+hwp-agent watermark 보고서.hwpx --text "대외비"                   # → 보고서_워터마크.hwpx
+hwp-agent watermark 보고서.hwpx --text "초안" --size 100 --angle -30 --transparency 60
+hwp-agent watermark 보고서.hwpx --image 로고.png --scale 50 -o out.hwpx
+```
+
+`watermark` puts the text (drawn rotated on a transparent canvas) or the picture on
+each section's **page background**, the way Hangul saves 쪽 테두리/배경 → 배경 → 그림 with
+'워터마크 효과' (`--effect watermark`, the default; `none`/`gray`/`bw` otherwise): once
+per section, not per page. Hangul's own 인쇄 → 워터마크 is kept in the program settings
+and stamped at print time, so it never reaches someone else's copy; this one does.
+Defaults follow that dialog — 함초롬돋움 80pt, −45° (↗), 50% transparent (a picture 70%).
+A page background always sits **behind** the text, so there is no '글 앞으로'. A section
+that already has a page background is refused unless `--force`. Needs Pillow
+(`pip install "hwp-agent[watermark]"`); also `serve` `POST /api/watermark` and MCP
+`add_watermark`.
+
+```bash
 # a one-line correction to a document that is already type-set — no re-typeset
 hwp-agent text find 최종보고서.hwpx "이러한 단절은"          # check the anchor is unique
 hwp-agent text insert 최종보고서.hwpx --before "이러한 단절은" --md 덧붙임.md -o out.hwpx

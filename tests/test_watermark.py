@@ -240,3 +240,28 @@ def test_warns_when_a_master_page_picture_covers_the_background(tmp_path: Path) 
     res = add_watermark(SAMPLE, tmp_path / "o.hwpx", image=_picture(tmp_path))
     hidden = [w for w in res.warnings if "will hide the watermark" in w]
     assert hidden and all("바탕쪽" in w for w in hidden)
+
+
+def test_page_border_is_kept(tmp_path: Path) -> None:
+    # a red page border on the borderFill the sections point at must survive (Codex P2)
+    src = tmp_path / "bordered.hwpx"
+    parts = _parts(SAMPLE)
+    header = parts["Contents/header.xml"].decode()
+    m = re.search(r'<hh:borderFill id="1"[^>]*>.*?</hh:borderFill>', header, re.S)
+    red = re.sub(r'<hh:(left|right|top|bottom)Border type="NONE" width="[^"]*" color="[^"]*"',
+                 r'<hh:\1Border type="SOLID" width="0.4 mm" color="#FF0000"', m.group(0))
+    assert red != m.group(0)
+    parts["Contents/header.xml"] = header.replace(m.group(0), red).encode()
+    with zipfile.ZipFile(SAMPLE) as zin, zipfile.ZipFile(src, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info, parts[info.filename])
+
+    out = tmp_path / "out.hwpx"
+    res = add_watermark(src, out, image=_picture(tmp_path))
+    assert res.replaced == []
+    after = _parts(out)
+    head = after["Contents/header.xml"].decode()
+    body = _borderfill(head, _both_fill(after["Contents/section0.xml"].decode()))
+    assert body.count('type="SOLID" width="0.4 mm" color="#FF0000"') == 4
+    assert body.count("<hc:fillBrush>") == 1 and "<hc:imgBrush" in body
+    assert red in head  # the original definition is untouched (cells may share it)

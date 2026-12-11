@@ -329,24 +329,59 @@ def _existing_backgrounds(header: str) -> set[str]:
     return ids
 
 
-def _borderfill_xml(bf_id: int, ref: str, effect: str, bright: int, contrast: int) -> str:
+def _fill_xml(ref: str, effect: str, bright: int, contrast: int) -> str:
     if effect == "watermark":
         bright, contrast = WATERMARK_BRIGHT, WATERMARK_CONTRAST
     return (
-        f'<hh:borderFill id="{bf_id}" threeD="0" shadow="0" centerLine="NONE" '
-        'breakCellSeparateLine="0">'
-        '<hh:slash type="NONE" Crooked="0" isCounter="0"/>'
-        '<hh:backSlash type="NONE" Crooked="0" isCounter="0"/>'
-        '<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/>'
-        '<hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/>'
-        '<hh:topBorder type="NONE" width="0.1 mm" color="#000000"/>'
-        '<hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>'
-        '<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>'
         '<hc:fillBrush><hc:imgBrush mode="TOTAL">'
         f'<hc:img binaryItemIDRef="{ref}" bright="{bright}" contrast="{contrast}" '
         f'effect="{_EFFECT_XML[effect]}" alpha="0"/>'
-        "</hc:imgBrush></hc:fillBrush></hh:borderFill>"
+        "</hc:imgBrush></hc:fillBrush>"
     )
+
+
+# What Hangul writes for a borderless page background (견본 6-2).
+_PLAIN_BORDERS = (
+    '<hh:slash type="NONE" Crooked="0" isCounter="0"/>'
+    '<hh:backSlash type="NONE" Crooked="0" isCounter="0"/>'
+    '<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/>'
+    '<hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/>'
+    '<hh:topBorder type="NONE" width="0.1 mm" color="#000000"/>'
+    '<hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>'
+    '<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>'
+)
+
+
+def _borderfill_xml(bf_id: int, fill: str, base: str | None) -> str:
+    """A borderFill with ``fill`` as its fill brush.
+
+    ``base`` is the section's current page borderFill element, if any: its borders (and
+    attributes) are kept and only the fill brush is swapped, so a page border survives.
+    """
+    if base is None:
+        return (
+            f'<hh:borderFill id="{bf_id}" threeD="0" shadow="0" centerLine="NONE" '
+            f'breakCellSeparateLine="0">{_PLAIN_BORDERS}{fill}</hh:borderFill>'
+        )
+    xml = re.sub(r'(<hh:borderFill\b[^>]*\bid=")\d+(")', rf"\g<1>{bf_id}\g<2>", base, count=1)
+    xml = re.sub(r"<hc:fillBrush\b.*?</hc:fillBrush>|<hc:fillBrush\b[^>]*/>", "", xml, flags=re.S)
+    return xml.replace("</hh:borderFill>", fill + "</hh:borderFill>", 1)
+
+
+def _borderfill_elements(header: str) -> dict[str, str]:
+    return {
+        m.group(1): m.group(0)
+        for m in re.finditer(r'<hh:borderFill\b[^>]*\bid="(\d+)"[^>]*>.*?</hh:borderFill>',
+                             header, re.S)
+    }
+
+
+def _both_fill(secpr: str) -> str | None:
+    for m in _PBF_RE.finditer(secpr):
+        a = _attrs(m.group(1))
+        if a.get("type", "BOTH") == "BOTH":
+            return a.get("borderFillIDRef")
+    return None
 
 
 def _add_borderfills(header: str, new: list[str]) -> str:
@@ -507,7 +542,9 @@ def add_watermark(
     img_next = _next_image_id(hpf, names)
     new_bfs: list[str] = []
     new_parts: dict[str, bytes] = {}
-    by_area: dict[tuple[int, int], int] = {}  # one picture + borderFill per area size
+    pictures: dict[tuple[int, int], str] = {}  # one picture per area size
+    made: dict[tuple[str, str | None], int] = {}  # (picture, base borderFill) → new id
+    elements = _borderfill_elements(header)
     blocked: list[int] = []
 
     for idx, name in sections:
@@ -529,7 +566,7 @@ def add_watermark(
                 "page-sized picture that sits above the page background and will hide "
                 "the watermark"
             )
-        if area not in by_area:
+        if area not in pictures:
             ref = f"image{img_next}"
             img_next += 1
             png = (
@@ -542,11 +579,18 @@ def add_watermark(
             href = f"BinData/{ref}.png"
             new_parts[href] = png
             hpf = _add_manifest_item(hpf, ref, href)
-            new_bfs.append(_borderfill_xml(bf_next, ref, effect, brightness, contrast))
-            by_area[area] = bf_next
-            bf_next += 1
+            pictures[area] = ref
             result.images.append(href)
-        new_secpr = _set_page_fill(secpr, by_area[area], _FILL_AREA[position])
+        ref = pictures[area]
+        base_id = _both_fill(secpr)
+        base = elements.get(base_id) if base_id else None
+        key = (ref, base_id if base is not None else None)
+        if key not in made:
+            fill = _fill_xml(ref, effect, brightness, contrast)
+            new_bfs.append(_borderfill_xml(bf_next, fill, base))
+            made[key] = bf_next
+            bf_next += 1
+        new_secpr = _set_page_fill(secpr, made[key], _FILL_AREA[position])
         texts[name] = xml[: m.start()] + new_secpr + xml[m.end():]
         result.sections.append(idx)
 

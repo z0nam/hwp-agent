@@ -44,7 +44,8 @@ hwp-agent serve --host 0.0.0.0 --port 8765
 ```
 
 Endpoints: `GET /` (web UI), `POST /fill` (web form), `POST /api/analyze`,
-`POST /api/fill`, `POST /api/autofit`, `POST /api/fill-profile`, `POST /api/convert`,
+`POST /api/fill`, `POST /api/autofit`, `POST /api/fill-profile`, `POST /api/watermark`,
+`POST /api/convert`,
 `GET /openapi.json`, `GET /healthz`.
 
 The form endpoints mirror `hwp-agent form analyze/fill/autofit` (and the MCP tools)
@@ -143,7 +144,7 @@ Restart the client, then chat: *"바탕화면의 등록신청서.hwpx를 내 프
 등록신청서_채움.hwpx로 저장해줘."* Claude calls `fill_form_from_profile` on the
 local path. Tools exposed: `analyze_form_slots`, `fill_form_slots`,
 `autofit_table_columns`, `fill_form_from_profile`, `convert_hwp_to_hwpx`,
-`normalize_template`, `extract_to_markdown`.
+`normalize_template`, `extract_to_markdown`, `add_watermark`.
 
 The form tools mirror `hwp-agent form analyze/fill/autofit` option-for-option
 (parameter = CLI flag in snake_case): `analyze_form_slots(grid=…)`,

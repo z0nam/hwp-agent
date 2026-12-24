@@ -44,7 +44,7 @@ from pathlib import Path
 from hwpx.document import HwpxDocument
 
 from .equation import math_pieces
-from .figures import FIGURE_FRAMING_RE, figure_parts, figure_source
+from .figures import FIGURE_FRAMING_RE, figure_caption_el, figure_parts, figure_source
 from .links import hyperlink_url
 from .styles import role_map
 from .toc import _autonum_values
@@ -352,8 +352,14 @@ def _emit_table(
 
     # caption (above the table)
     cap_el = tbl.find(f"{{{_HP}}}caption")
+    if cap_el is None and tbl.get("numberingType") == "PICTURE":
+        cap_el = figure_caption_el(tbl)  # a figure without its image, titled by a box
     if cap_el is not None:
-        cap_text = _caption_text(cap_el, autonum)
+        if cap_el.tag == f"{{{_HP}}}rect":
+            paras = cap_el.iter(f"{{{_HP}}}p")
+            cap_text = " ".join(t for p in paras if (t := _p_text(p, []).strip()))
+        else:
+            cap_text = _caption_text(cap_el, autonum)
         if cap_text:
             lines.append(cap_text)
             lines.append("")
@@ -417,7 +423,7 @@ def _emit_figure(lines: list[str], tbl, pic, notes: list[str]) -> None:
     ``{#id}`` come from the picture's alt text, and each paragraph of the lower cell
     is one 출처/주 line directly under the image line.
     """
-    cap = tbl.find(f"{{{_HP}}}caption")
+    cap = figure_caption_el(tbl)
     title = " ".join(
         _p_text(p, notes, deep=True).strip() for p in cap.iter(f"{{{_HP}}}p")
     ).strip() if cap is not None else ""

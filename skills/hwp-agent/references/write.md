@@ -94,6 +94,9 @@ convention.
   small left-aligned lines under the table.
 - A **unit line** `(단위: 명)` above the table — before or after the caption line —
   becomes a small right-aligned line above the table, never the caption.
+- Column widths are chosen so as few cells as possible fold; cells break between
+  words, and rows with the same number of lines are equally tall. `--equal-columns`
+  makes all columns the same width instead.
 - `<br>` in a cell starts a new paragraph in that cell (`\<br>` stays text).
 - Pass the chapter label explicitly: `--chapter 7` (or `--chapter 가`,
   `--chapter Ⅲ` — any label renders verbatim). **Auto-detection is

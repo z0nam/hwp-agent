@@ -20,6 +20,8 @@ table** with the picture on top (scaled to the text width, aspect kept, capped a
   (they add up), or none.
 - The `출처:` / `주:` / `자료:` lines under the image line (one blank line before
   each is fine) go in the lower cell, one paragraph each, in the template's note style.
+- In a template with a table-title box the figure's title goes into a copy of it
+  (`[그림 1]`), and figures number serially or per chapter as its tables do.
 - Figures are numbered in their **own** sequence, never as tables; `{ref:fig_trend}`
   → `그림 Ⅳ-1`. The anchor is optional (no anchor = numbered, not referable).
 - Write only the title as alt text — the `[그림 …]` framing is added. Links and

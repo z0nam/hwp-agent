@@ -80,6 +80,9 @@ Two channels, both visible and editable inside Hangul:
   across chapters, titled tables only — the brief's published numbering) instead of
   per-chapter "<표 Ⅱ-1>"; `write --table-numbering serial|chapter` / manifest
   `"table_numbering"` overrides the template. A 표 차례 reads the same labels.
+  Figures follow the tables (#16): their title goes into a copy of the same box
+  ("[그림 1]" / title), numbered serially or per chapter as the tables are. Both kinds
+  of box widen to the left, all copies alike, when a title word would not fit.
   A text box carrying `{{h2_box}}` is the **section-title box** prototype (#82, the
   brief's left-column "01 / 절 제목"): each `##` heading becomes an empty body
   paragraph anchoring a filled copy — `{{num}}` → "01", "02" … (restarting at each

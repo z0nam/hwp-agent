@@ -201,10 +201,9 @@ def _png(path: Path) -> Path:
     return path
 
 
-def test_chapter_captions_keep_the_chapter_label_and_table_caption(tmp_path: Path) -> None:
-    """The chapter heading is a slot, so the part has no `# Ⅱ.`: captions still read
-    Ⅱ-1 (not 그림 1), and the table caption is not dropped for lack of a captioned
-    reference table in the template."""
+def test_chapter_captions_follow_the_template_numbering(tmp_path: Path) -> None:
+    """The table caption is not dropped for lack of a captioned reference table in the
+    template, and the figure takes the tables' serial numbering and title box (#16)."""
     _png(tmp_path / "a.png")
     body = (
         FRONT
@@ -228,7 +227,7 @@ def test_chapter_captions_keep_the_chapter_label_and_table_caption(tmp_path: Pat
     # the label sits in the table-title box (#82), the title in the box's next paragraph;
     # the brief numbers tables through the whole document, as published
     assert "<표 1>" in flat.replace("&lt;", "<").replace("&gt;", ">") and "가상 지표 비교" in flat
-    assert "[그림 Ⅱ-1]" in flat and "그림 1]" not in flat
+    assert "[그림 1]" in flat and "그림 Ⅱ-1]" not in flat
     assert "가상 주석" in flat
 
 

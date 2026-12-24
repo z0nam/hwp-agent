@@ -492,18 +492,24 @@ def body_height(section) -> int | None:
 # --------------------------------------------------------------------------- #
 # extract side
 # --------------------------------------------------------------------------- #
+def figure_caption_el(tbl):
+    """The element holding a figure table's ``[그림 …]`` title: its caption, or the
+    title box ``write`` puts right before the table (#16); None without one."""
+    cap = tbl.find(f"{{{_HP}}}caption")
+    if cap is None:
+        cap = tbl.getprevious()
+        if cap is None or cap.tag != f"{{{_HP}}}rect":
+            return None
+    text = "".join(t.text or "" for t in cap.iter(f"{{{_HP}}}t"))
+    return cap if FIGURE_FRAMING_RE.match(text) else None
+
+
 def is_figure_table(tbl) -> bool:
     """A figure table ``write`` built — with its picture or, when the image was
     missing, its placeholder (numbered as a picture, ``[그림 …]`` caption)."""
     if figure_parts(tbl) is not None:
         return True
-    cap = tbl.find(f"{{{_HP}}}caption")
-    return (
-        tbl.get("numberingType") == "PICTURE"
-        and cap is not None
-        and FIGURE_FRAMING_RE.match("".join(t.text or "" for t in cap.iter(f"{{{_HP}}}t")))
-        is not None
-    )
+    return tbl.get("numberingType") == "PICTURE" and figure_caption_el(tbl) is not None
 
 
 def figure_parts(tbl) -> tuple[object, str] | None:
@@ -516,12 +522,10 @@ def figure_parts(tbl) -> tuple[object, str] | None:
     """
     if (tbl.get("colCnt") or "") != "1" or (tbl.get("rowCnt") or "") not in ("1", "2"):
         return None
-    cap = tbl.find(f"{{{_HP}}}caption")
+    cap = figure_caption_el(tbl)
     if cap is None:
         return None
     cap_text = "".join(t.text or "" for t in cap.iter(f"{{{_HP}}}t")).strip()
-    if not FIGURE_FRAMING_RE.match(cap_text):
-        return None
     first = tbl.find(f"{{{_HP}}}tr/{{{_HP}}}tc")
     pic = first.find(f".//{{{_HP}}}pic") if first is not None else None
     if pic is None or pic.find(f"{{{_HC}}}img") is None:

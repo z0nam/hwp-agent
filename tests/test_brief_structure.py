@@ -193,3 +193,35 @@ def test_summary_box_is_set_in_the_table_letters(tmp_path: Path) -> None:
         assert fonts[char.find(f"{hh}fontRef").get("hangul")].startswith("Noto Sans KR")
         assert char.get("height") == "900"
         assert para.find(f"{hh}align").get("horizontal") == "JUSTIFY"
+
+
+def test_tables_beside_a_title_box_leave_room_on_the_line(tmp_path: Path) -> None:
+    """#15: Hangul fits the box's anchor and the table on one line only when the table is
+    a little narrower than the column; else the table alone moves to the next page."""
+    (tmp_path / "b.md").write_text(
+        "# Ⅰ. 하나\n\n가상 표\n\n| 가 | 나 |\n|---|---|\n| 1 | 2 |\n\n주: 가상\n\n"
+        "![가상 그림](none.png)\n\n- 본문\n", encoding="utf-8",
+    )
+    out = tmp_path / "o.hwpx"
+    for equal in (False, True):
+        (tmp_path / "m.json").write_text(json.dumps({
+            "template": str(BRIEF), "parts": {"body": "b.md"}, "output": str(out),
+            "equal_columns": equal,
+        }), encoding="utf-8")
+        build_report(tmp_path / "m.json")
+        with zipfile.ZipFile(out) as z:
+            root = _root(z, "Contents/section0.xml")
+        page = root.find(f".//{HP}pagePr")
+        margin = page.find(f"{HP}margin")
+        column = int(page.get("width")) - int(margin.get("left")) - int(margin.get("right"))
+        boxed = [
+            t for t in root.iter(f"{HP}tbl")
+            if (b := t.getprevious()) is not None and b.tag == f"{HP}rect"
+        ]
+        assert len(boxed) == 2  # the table and the figure
+        for t in boxed:
+            width = int(t.find(f"{HP}sz").get("width"))
+            assert column - 40 <= width <= column - 4
+            for tr in t.findall(f"{HP}tr"):
+                cells = [int(c.get("width")) for c in tr.iterfind(f"{HP}tc/{HP}cellSz")]
+                assert sum(cells) == width

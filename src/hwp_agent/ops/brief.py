@@ -457,12 +457,16 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
-def pages_of_titles(pdf: Path | str, titles: list[str], min_size: float) -> list[int | None]:
-    """1-based page on which each of *titles* is printed as a heading (text of at least
-    *min_size* points), each looked for after the page of the one before it."""
+def pages_of_titles(
+    pdf: Path | str, headings: list[str], min_size: float, contents: list[str]
+) -> list[int | None]:
+    """1-based page on which each of *headings* is printed (in text of at least
+    *min_size* points), each looked for after the page of the one before it. The search
+    starts after the Contents page, the first one with every title of *contents*: a
+    cover title may well hold a chapter's."""
     import pymupdf  # optional dependency
 
-    big = []
+    big, front = [], 0
     with pymupdf.open(str(pdf)) as doc:
         for page in doc:
             spans = [
@@ -470,9 +474,12 @@ def pages_of_titles(pdf: Path | str, titles: list[str], min_size: float) -> list
                 for ln in b.get("lines", []) for s in ln["spans"] if s["size"] >= min_size
             ]
             big.append(_squash("".join(spans)))
+            if not front:
+                whole = _squash(page.get_text())
+                front = len(big) if all(_squash(t) in whole for t in contents) else 0
     out: list[int | None] = []
-    start = 0
-    for t in titles:
+    start = front
+    for t in headings:
         want = _squash(t)
         hit = next((i for i in range(start, len(big)) if want in big[i]), None)
         out.append(None if hit is None else hit + 1)
@@ -526,7 +533,16 @@ def fill_toc_pages(path: Path | str, *, engine: str = "hwp2pdf", render=None) ->
             res.warnings.append(f"차례 쪽 번호를 채우지 못함 — 렌더 실패: {r.stderr.strip()}")
             return res
         res.engine = r.backend
-        pages = pages_of_titles(pdf, [t for t, _ in rows], min_size)
+        # the heading as printed, with its number: "Ⅰ. 가상 현황", not "가상 현황"
+        printed = {}
+        for p in heads:
+            if p is not None:
+                full = _text(p).strip()
+                printed.update({_squash(full): full, _squash(_plain_title(full)): full})
+        titles = [t for t, _ in rows]
+        pages = pages_of_titles(
+            pdf, [printed.get(_squash(t), t) for t in titles], min_size, titles
+        )
     for (title, box), page in zip(rows, pages, strict=True):
         if page is None:
             res.warnings.append(f"차례 '{title}': 렌더에서 장 제목을 찾지 못해 쪽 번호를 그대로 둠")

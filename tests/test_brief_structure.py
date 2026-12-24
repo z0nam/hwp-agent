@@ -145,6 +145,18 @@ def test_page_numbers_come_from_the_headings_in_the_render(tmp_path: Path) -> No
     assert _numbers(out)[0] == "2"
 
 
+def test_page_numbers_skip_a_cover_that_names_a_chapter(tmp_path: Path) -> None:
+    out, _ = _build(tmp_path, ["1. 하나", "2. 둘", "3. 셋"], refs=None)
+    fill_toc_pages(out, render=_fake_render([
+        [("1. 하나 둘 분석", 27)],  # the cover
+        [("하나", 11), ("둘", 11), ("셋", 11)],
+        [("1. 하나", 22)],
+        [("둘 가운데 하나", 22), ("2. 둘", 22)],
+        [("3. 셋", 22)],
+    ]))
+    assert _numbers(out) == ["3", "4", "5"]
+
+
 def test_failed_render_leaves_the_file_alone(tmp_path: Path) -> None:
     pytest.importorskip("pymupdf")
     out, _ = _build(tmp_path, TITLES[:3])

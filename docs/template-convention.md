@@ -92,6 +92,10 @@ Two channels, both visible and editable inside Hangul:
   next box so the boxes don't overlap. Picture siblings of the prototype are not
   copied. The prototype is removed on fill.
 
+  정책이슈브리프 template (`{{ch1}}` `{{ch2}}` `{{ch3}}`): `build` works on a copy fitted
+  to the manuscript — every chapter after the third gets a copy of the `{{ch3}}` section
+  and its `{{wing_3}}` masterpage, so each page's wing names its own chapter (#9).
+
 ## Authoring model (Markdown, first cut)
 
 The AI writes Markdown; it is projected onto the template's styles:

@@ -1218,6 +1218,31 @@ def _fit_pages_in_place(path: Path) -> None:
     )
 
 
+def _print_toc_pages(res) -> None:
+    for w in res.warnings:
+        print(f"  warning: {w}", file=sys.stderr)
+    if res.pages:
+        pages = ", ".join(f"{t} {n}" for t, n in res.pages.items())
+        print(f"  차례 쪽 번호: {pages} [렌더: {res.engine}]")
+
+
+def _cmd_toc_pages(args: argparse.Namespace) -> int:
+    import shutil
+
+    from ..ops import fill_toc_pages
+
+    if not args.file.is_file():
+        print(f"file not found: {args.file}", file=sys.stderr)
+        return 2
+    gr = _guard_output(args.output or args.file)
+    if gr.target.resolve() != args.file.resolve():
+        shutil.copyfile(args.file, gr.target)
+    res = fill_toc_pages(gr.target, engine=args.engine)
+    _guard_finalize(gr)
+    _print_toc_pages(res)
+    return 0 if res.pages else 1
+
+
 def _cmd_toc(args: argparse.Namespace) -> int:
     import json
 
@@ -1639,6 +1664,11 @@ def _build(args: argparse.Namespace) -> int:
         _fit_tails_in_place(gr.target)
     if getattr(args, "fit_pages", False):
         _fit_pages_in_place(gr.target)
+    toc_pages = None
+    if args.toc_pages or mdata.get("toc_pages", False):  # last: the fits move pages
+        from ..ops import fill_toc_pages
+
+        toc_pages = fill_toc_pages(gr.target)
     _guard_finalize(gr)
     print(f"assembled {result.placed} block(s) -> {gr.target}")
     _print_meta(result.meta)
@@ -1651,6 +1681,11 @@ def _build(args: argparse.Namespace) -> int:
     if wings is not None and wings.count:
         print(f"  set the side wing (쪽날개) of {wings.count} chapter(s)")
     _print_toc(result.toc)
+    if toc_pages is not None:
+        _print_toc_pages(toc_pages)
+    elif result.toc_page_slots:
+        print("  차례 쪽 번호는 비워 둠 — 편집을 마친 뒤 `hwp-agent toc pages <파일>`"
+              " (또는 build --toc-pages)")
     if result.unmapped_roles:
         print(f"  unmapped (fell back to BODY): {', '.join(result.unmapped_roles)}")
     for warning in result.warnings:
@@ -2288,7 +2323,7 @@ def build_parser() -> argparse.ArgumentParser:
     img.set_defaults(func=lambda _args: (img.print_help(), 0)[1])
 
     toc = sub.add_parser("toc", help="차례 (table of contents) fields")
-    toc_sub = toc.add_subparsers(dest="action", metavar="<restyle>")
+    toc_sub = toc.add_subparsers(dest="action", metavar="<restyle|pages>")
     tr = toc_sub.add_parser(
         "restyle",
         help="after a 차례 새로 고침 in Hangul (and saving): set the 차례 link text, which "
@@ -2304,6 +2339,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tr.add_argument("--json", action="store_true", help="emit the result as JSON")
     tr.set_defaults(func=_cmd_toc)
+    tp = toc_sub.add_parser(
+        "pages",
+        help="정책이슈브리프: write the 차례 page numbers, read off a render of the file "
+        "(run again after editing it by hand)",
+    )
+    tp.add_argument("file", type=Path, help=".hwpx file made by build")
+    tp.add_argument("-o", "--output", type=Path, default=None, help="output file")
+    tp.add_argument(
+        "--engine", choices=("hwp2pdf", "rhwp"), default="hwp2pdf",
+        help="hwp2pdf = Hangul on this PC or the server (default); rhwp only "
+        "approximates Hangul's page breaks, so its numbers can be off",
+    )
+    tp.set_defaults(func=_cmd_toc_pages)
     toc.set_defaults(func=lambda _args: (toc.print_help(), 0)[1])
 
     txt = sub.add_parser(
@@ -2468,6 +2516,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="pull short chunks back onto the previous page after --fit-tails "
         "(layout: saved linesegarray > hwp2pdf > rhwp; warns and skips if none)",
+    )
+    bd.add_argument(
+        "--toc-pages",
+        action="store_true",
+        default=False,
+        help="정책이슈브리프: also write the 차례 page numbers, read off a Hangul render "
+        "(this PC or the hwp2pdf server; warns and leaves them blank if neither)",
     )
     bd.add_argument(
         "--no-toc",

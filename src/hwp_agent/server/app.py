@@ -309,6 +309,51 @@ def create_app() -> FastAPI:
             shutil.rmtree(workdir, ignore_errors=True)
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    @app.post("/api/watermark")
+    def api_watermark(
+        file: UploadFile = File(...),
+        text: str | None = Form(None),
+        image: UploadFile | None = File(None),
+        font: str | None = Form(None),
+        size: float = Form(80.0),
+        color: str = Form("#000000"),
+        angle: float | None = Form(None),
+        transparency: float | None = Form(None),
+        scale: float = Form(60.0),
+        effect: str = Form("watermark"),
+        brightness: int = Form(0),
+        contrast: int = Form(0),
+        position: str = Form("paper"),
+        force: bool = Form(False),
+        response: str = Form("file"),
+        x_api_key: str | None = _API_KEY_HEADER,
+    ):
+        """Add a text or picture watermark to every page (= `hwp-agent watermark`).
+
+        Give `text`, or upload the picture as `image`. Stored as each section's page
+        background (쪽 배경 + 워터마크 효과), always behind the text. A section that
+        already has a page background is a 422 unless force=true. `font` is a font
+        name installed on the server.
+        """
+        _require_key(x_api_key)
+        from ..ops.watermark import add_watermark
+
+        def edit(hwpx: Path, out: Path) -> dict:
+            pic = None
+            if image is not None and image.filename:
+                pic = out.parent / ("wm-" + Path(image.filename).name)
+                with pic.open("wb") as fh:
+                    shutil.copyfileobj(image.file, fh)
+            if font and Path(font).name != font:
+                raise ValueError("font must be a font name, not a path")
+            return add_watermark(
+                hwpx, out, text=text, image=pic, font=font, size=size, color=color,
+                angle=angle, transparency=transparency, scale=scale, effect=effect,
+                brightness=brightness, contrast=contrast, position=position, force=force,
+            ).as_dict() | {"output": out.name}
+
+        return _process_upload(file, "_워터마크.hwpx", edit, response)
+
     @app.post("/api/convert")
     def api_convert(file: UploadFile = File(...), x_api_key: str | None = _API_KEY_HEADER):
         _require_key(x_api_key)

@@ -66,10 +66,13 @@ def test_split_chapters_and_slots() -> None:
     bp = brief_parts(BODY.split("---\n", 2)[2])
     assert bp.slots["ch1_title"] == "Ⅰ. 들어가며" and bp.slots["ch2_title"] == "Ⅱ. 가상 현황"
     assert bp.slots["ch3_title"] == "Ⅲ. 가상 분석"
-    # chapters 3… share the last section; its wing lists them all, appendix left out
-    assert bp.slots["wing_3"] == "Ⅲ. 가상 분석 · Ⅳ. 가상 시사점"
-    assert "# Ⅳ. 가상 시사점" in bp.parts["ch3"] and "# 부록. 가상 부록" in bp.parts["ch3"]
-    assert "# Ⅲ" not in bp.parts["ch3"]  # the section's first title is the slot, not repeated
+    # every chapter has its own section and wing (#9); its title is a slot, not repeated
+    assert [bp.slots[f"wing_{k}"] for k in (3, 4, 5)] == [
+        "Ⅲ. 가상 분석", "Ⅳ. 가상 시사점", "부록. 가상 부록",
+    ]
+    assert list(bp.parts) == ["ch1", "ch2", "ch3", "ch4", "ch5"]
+    assert not any("# " in part for part in bp.parts.values())
+    assert bp.toc[3:] == [("Ⅳ. ", "가상 시사점"), ("", "부록. 가상 부록")]
     assert [bp.slots[f"toc_{k}"] for k in (1, 2, 3, 4)] == ["들어가며", "가상 현황", "가상 분석", "가상 시사점"]
 
 
@@ -118,8 +121,8 @@ def test_build_fills_chapters_wings_cover_and_references(tmp_path: Path) -> None
     result = build_report(manifest)
     assert not [w for w in result.warnings if "marker" in w or "비워" in w], result.warnings
     with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
-        s = {i: _texts(z, f"Contents/section{i}.xml") for i in range(5)}
-        mp = {i: _texts(z, f"Contents/masterpage{i}.xml") for i in range(5)}
+        s = {i: _texts(z, f"Contents/section{i}.xml") for i in range(7)}
+        mp = {i: _texts(z, f"Contents/masterpage{i}.xml") for i in range(7)}
         everything = "".join(s.values()) + "".join(mp.values())
     # 표지·차례
     assert "123" in s[0] and "가상 정책 이슈 제목입니다" in s[0] and "두 번째 줄 부제" in s[0]
@@ -127,18 +130,20 @@ def test_build_fills_chapters_wings_cover_and_references(tmp_path: Path) -> None
     assert re.search(r"홍길동\s*\|+제주연구원 연구위원", s[0]), s[0]
     assert re.search(r"김철수\s*\|+제주연구원 부연구위원", s[0])
     assert "가상 요지 문장" in s[0] and "가상 시사점" in s[0]  # headline + Contents entries
-    # 장 구역: chapter 1 → s0, chapter 2 → s1, chapters 3… → s2
+    # 장 구역: one section per chapter, then 참고문헌 and the back cover (#9)
     assert "첫째 장 불릿" in s[0] and "둘째 장 불릿" not in s[0]
     assert "Ⅱ. 가상 현황" in s[1] and "둘째 장 불릿" in s[1]
     assert "Ⅲ. 가상 분석" in s[2] and "셋째 장 불릿" in s[2]
-    assert "Ⅳ. 가상 시사점" in s[2] and "넷째 장 불릿" in s[2] and "부록 불릿" in s[2]
-    assert "가상 기관, 가상 보고서." in s[3] and "참고문헌" in s[3]
-    assert "vol." in s[4] and "123" in s[4] and "가 상 인" in s[4]
+    assert "Ⅳ. 가상 시사점" in s[3] and "넷째 장 불릿" in s[3]
+    assert "부록. 가상 부록" in s[4] and "부록 불릿" in s[4]
+    assert "가상 기관, 가상 보고서." in s[5] and "참고문헌" in s[5]
+    assert "vol." in s[6] and "123" in s[6] and "가 상 인" in s[6]
     # 장 날개 / 머리제목
     assert "가상 머리 제목" in mp[0]
     assert "Ⅰ. 들어가며" in mp[1] and "Ⅱ. 가상 현황" in mp[2]
-    assert "Ⅲ. 가상 분석 · Ⅳ. 가상 시사점" in mp[3]
+    assert "Ⅲ. 가상 분석" in mp[3] and "Ⅳ" not in mp[3]
     assert "참고문헌" in mp[4]
+    assert "Ⅳ. 가상 시사점" in mp[5] and "부록. 가상 부록" in mp[6]
     assert "{{" not in everything  # every slot and marker consumed
 
 
@@ -229,33 +234,6 @@ def test_chapter_captions_follow_the_template_numbering(tmp_path: Path) -> None:
     assert "<표 1>" in flat.replace("&lt;", "<").replace("&gt;", ">") and "가상 지표 비교" in flat
     assert "[그림 1]" in flat and "그림 Ⅱ-1]" not in flat
     assert "가상 주석" in flat
-
-
-def test_later_chapters_in_the_last_section_start_a_page_with_the_ornament(tmp_path: Path) -> None:
-    """Ⅳ·부록 share section2 with Ⅲ; as in the published brief each starts a new page
-    (pageBreak) and carries the chapter ornament paragraph."""
-    (tmp_path / "b.md").write_text(BODY, encoding="utf-8")
-    (tmp_path / "r.md").write_text(REFS, encoding="utf-8")
-    manifest = tmp_path / "m.json"
-    manifest.write_text(
-        json.dumps({"template": str(TPL), "output": "out.hwpx",
-                    "parts": {"body": "b.md", "references": "r.md"}}),
-        encoding="utf-8",
-    )
-    build_report(manifest)
-    from lxml import etree
-
-    hp = "http://www.hancom.co.kr/hwpml/2011/paragraph"
-    with zipfile.ZipFile(tmp_path / "out.hwpx") as z:
-        root = etree.fromstring(z.read("Contents/section2.xml"))
-    paras = root.findall(f"{{{hp}}}p")
-    texts = ["".join(p.itertext()) for p in paras]
-    for title in ("Ⅳ. 가상 시사점", "부록. 가상 부록"):
-        i = next(k for k, t in enumerate(texts) if t.startswith(title))
-        assert paras[i].get("pageBreak") == "1", title
-        assert paras[i + 1].find(f".//{{{hp}}}pic") is not None, title
-    ids = [e.get("id") for e in root.iter(f"{{{hp}}}pic")]
-    assert len(ids) == len(set(ids)) == 3  # Ⅲ's ornament + one per later chapter
 
 
 def test_generated_tables_follow_the_published_table_sample(tmp_path: Path) -> None:

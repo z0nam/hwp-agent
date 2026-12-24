@@ -10,7 +10,7 @@ cover / back-cover art** from one and throws everything the author wrote away:
 * section0  cover + 인사말 + Contents page + chapter 1 (``{{ch1_title}}`` / ``{{ch1}}``)
 * section1  chapter 2   (``{{ch2_title}}`` / ``{{ch2}}``)
 * section2  chapters 3… (``{{ch3_title}}`` / ``{{ch3}}``) — the published brief puts
-  every later chapter in this one section
+  every later chapter in this one section; ``build`` copies the section per chapter (#9)
 * section3  참고문헌     (``{{references}}``)
 * section4  back cover
 

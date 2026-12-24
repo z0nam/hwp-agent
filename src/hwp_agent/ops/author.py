@@ -265,6 +265,7 @@ class AuthorResult:
     footnote_uses: Counter = field(default_factory=Counter)
     meta: dict | None = None  # cover/colophon fill summary (report_meta.MetaResult)
     toc: dict | None = None  # 목차 fill summary (build / write, toc.TocResult.summary)
+    toc_page_slots: bool = False  # a brief whose 차례 page numbers are still blank
 
     def as_dict(self) -> dict:
         return {
@@ -4201,6 +4202,7 @@ def build_report(
     Manifest ``"toc": false`` (or *toc* False, ``--no-toc``) keeps the template's.
     """
     import json
+    import tempfile
 
     from .report_meta import (
         finish_report_meta,
@@ -4243,11 +4245,12 @@ def build_report(
     # 정책이슈브리프 (#91): a template with {{ch1}}… takes the body chapter by chapter
     # — one chapter section each, later chapters in the last one — and the chapter
     # wings / Contents / opening titles are slots derived from the H1s
-    from .brief import brief_parts, is_brief_template
+    from .brief import brief_parts, expand_template, is_brief_template
 
     brief_slots: dict[str, str] = {}
     brief_warnings: list[str] = []
     lead_chapters: dict[str, str] = {}
+    fitted: Path | None = None  # the brief template with a section per chapter
     if is_brief_template(template):
         bi = next((i for i, (m, _) in enumerate(parts) if m == "{{body}}"), None)
         if bi is not None:
@@ -4255,6 +4258,10 @@ def build_report(
             parts[bi : bi + 1] = [("{{" + k + "}}", v) for k, v in bp.parts.items()]
             brief_slots, brief_warnings = bp.slots, bp.warnings
             lead_chapters = {"{{" + k + "}}": v for k, v in bp.lead_chapters.items()}
+            refs = any(m == "{{references}}" and md.strip() for m, md in parts)
+            fitted_dir = tempfile.TemporaryDirectory(prefix="brief-")  # goes with this call
+            fitted = Path(fitted_dir.name) / "template.hwpx"
+            brief_warnings += expand_template(template, fitted, bp, references=refs)
 
     meta_src = meta if meta is not None else data.get("meta")
     if isinstance(meta_src, str):
@@ -4269,9 +4276,9 @@ def build_report(
     if out is not None and not Path(out).is_absolute():
         out = str(base / out)
     result = fill_sections(
-        template,
+        fitted or template,
         parts,
-        output=out,
+        output=out or template,
         chapter=data.get("chapter"),
         table_template=data.get("table_template"),
         equal_columns=data.get("equal_columns", False),
@@ -4295,10 +4302,7 @@ def build_report(
         lead_chapters=lead_chapters,
     )
     result.warnings += brief_warnings
-    if brief_slots:
-        from .brief import decorate_later_chapters
-
-        decorate_later_chapters(out or template)
+    result.toc_page_slots = fitted is not None
     if (data.get("toc", True) if toc is None else toc):
         from .toc import fill_toc
 

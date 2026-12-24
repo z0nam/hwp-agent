@@ -25,6 +25,7 @@ from .bands import (
     detect_document_bands,
     detect_section_bands,
 )
+from .brief import TocPages, fill_toc_pages
 from .chapter_header import (
     ChapterHeaderResult,
     FinalizeResult,
@@ -223,7 +224,9 @@ __all__ = [
     "FinalizeResult",
     "clean_form_backgrounds",
     "add_running_title_slot",
+    "TocPages",
     "fill_toc",
+    "fill_toc_pages",
     "restyle_toc",
     "RestyleResult",
     "TocEntry",

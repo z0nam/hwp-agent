@@ -7,6 +7,7 @@ remaining width. Total is preserved exactly.
 
 from __future__ import annotations
 
+from functools import cache
 from math import sqrt
 
 CHAR_W = 1000  # ~HWPUNIT per CJK glyph at 10pt (coarse)
@@ -65,6 +66,11 @@ def wrapped_lines(words: list[int], space: int, width: int) -> int:
     return lines
 
 
+#: candidate column widths are tried in steps this wide (HWPUNIT, about 0.35 mm):
+#: bounds the search however long a cell's text is
+_WIDTH_STEP = 100
+
+
 def fit_columns(
     cells: list[list[list[list[int]]]], total: int, *, space: int, inset: int = 0,
     floor: int = MIN_FLOOR,
@@ -91,21 +97,28 @@ def fit_columns(
     if sum(low) > total:  # the longest words don't fit side by side: cut some
         low = [w * total // sum(low) for w in low]
 
+    @cache
     def lines_of(c: int, width: int) -> list[int]:
         return [
             sum(wrapped_lines(ln, space, width - inset) for ln in cell) or 1
             for cell in cols[c]
         ]
 
-    # widths at which some line of the column folds one time less
+    # widths at which some line of the column folds one time less, up to the widest
+    # the column can get
     steps = []
-    for col in cols:
+    for c, col in enumerate(cols):
+        widest = total - (sum(low) - low[c])
         marks = set()
         for cell in col:
             for words in cell:
-                for i in range(len(words)):
-                    for j in range(i + 1, len(words)):
-                        marks.add(inset + line_w(words[i : j + 1]))
+                for i, first in enumerate(words):
+                    w = inset + first
+                    for nxt in words[i + 1 :]:
+                        w += space + nxt
+                        if w > widest:
+                            break
+                        marks.add(min(widest, -(-w // _WIDTH_STEP) * _WIDTH_STEP))
         steps.append(sorted(marks))
 
     width = list(low)

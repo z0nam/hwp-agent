@@ -352,8 +352,14 @@ def _emit_table(
 
     # caption (above the table)
     cap_el = tbl.find(f"{{{_HP}}}caption")
+    if cap_el is None and tbl.get("numberingType") == "PICTURE":
+        cap_el = figure_caption_el(tbl)  # a figure without its image, titled by a box
     if cap_el is not None:
-        cap_text = _caption_text(cap_el, autonum)
+        if cap_el.tag == f"{{{_HP}}}rect":
+            paras = cap_el.iter(f"{{{_HP}}}p")
+            cap_text = " ".join(t for p in paras if (t := _p_text(p, []).strip()))
+        else:
+            cap_text = _caption_text(cap_el, autonum)
         if cap_text:
             lines.append(cap_text)
             lines.append("")

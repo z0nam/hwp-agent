@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import zipfile
 from pathlib import Path
 
@@ -97,6 +98,14 @@ def test_fit_columns_keeps_the_total_when_words_do_not_fit() -> None:
     assert fit_columns([], 10000, space=500) == []
 
 
+def test_fit_columns_stays_quick_with_very_long_cells() -> None:
+    long = [[700 + 100 * (i % 7) for i in range(2000)]]
+    start = time.perf_counter()
+    widths = fit_columns([[[[900]], long, long]] * 2, 42000, space=300)
+    assert sum(widths) == 42000
+    assert time.perf_counter() - start < 5  # was cubic in the words of a cell
+
+
 # --- tables ------------------------------------------------------------------ #
 def test_rows_of_equal_line_count_are_equally_tall(tmp_path: Path) -> None:
     long = "가상 설명 문장임 " * 12
@@ -161,3 +170,9 @@ def test_figures_share_the_tables_numbering_and_title_box(tmp_path: Path) -> Non
             assert tbl.find(f"{HP}caption") is None
     assert "그림 2 참고" in _text(root)
     assert "![둘째 그림](a.png){#fig_b}\n주: 가상 주석" in extract_markdown(out)
+
+
+@needs_brief
+def test_figure_without_its_image_keeps_its_title_on_extract(tmp_path: Path) -> None:
+    md = extract_markdown(_build(tmp_path, "# Ⅰ. 하나\n\n![없는 그림](none.png)\n\n- 가\n"))
+    assert "[그림 1] 없는 그림" in md

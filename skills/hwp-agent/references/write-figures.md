@@ -14,8 +14,12 @@ table** with the picture on top (scaled to the text width, aspect kept, capped a
 주: 2026년은 잠정치임
 ```
 
-- The `출처:` / `주:` / `자료:` lines **directly under** the image line (no blank
-  line) go in the lower cell, one paragraph each, in the template's note style.
+- A size at the end of the alt text sets the picture's width: `![캡션|88%](x.png)`
+  (of the text column) or `![캡션|400px](x.png)`; it is not part of the caption.
+  Never wider than the column. In a multi-image figure give every image a size
+  (they add up), or none.
+- The `출처:` / `주:` / `자료:` lines under the image line (one blank line before
+  each is fine) go in the lower cell, one paragraph each, in the template's note style.
 - Figures are numbered in their **own** sequence, never as tables; `{ref:fig_trend}`
   → `그림 Ⅳ-1`. The anchor is optional (no anchor = numbered, not referable).
 - Write only the title as alt text — the `[그림 …]` framing is added. Links and

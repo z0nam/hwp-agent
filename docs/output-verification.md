@@ -166,6 +166,13 @@ hwp-agent verify out.pdf                  # 한컴 PDF면 권위 사인오프(St
   기준 판정을 받으려면 한글을 상시 켜 두지 않는 머신의 서버를 `server_url`로 가리킨다.
 - **fit tails(#61)**: linesegarray가 없는 문서(`write` 산출물)는 hwp2pdf로 HWPX를 다시 저장해
   한글이 계산한 linesegarray로 꼬리 줄을 판정한다. 다시 저장한 파일은 판정에만 쓰고 버린다.
+- **fit tails/pages 재저장 순서(#72)**: 이 PC의 한글(`hwp2pdf-cli --resave-hwpx`) → hwp2pdf 서버 →
+  rhwp. CLI는 `--help`에 `--resave-hwpx`가 있을 때만 쓴다(z0nam/hwp2pdf#14). 구버전 CLI는
+  `.hwpx --hwpx`를 거절하고 확장자 없는 이름도 거절함을 2026-12-10 namun-ji(2026.09.28.1)에서 확인.
+  이 PC에서 한글이 실행 중이면(busy) 건드리지 않고 note를 남긴 뒤 서버로, 서버도 못 쓰면 rhwp로
+  넘어간다(멈추고 묻지 않음 — render 체인과 같은 규칙). 로컬이 한 번 실패하면 그 실행의 나머지
+  측정은 서버로 간다(한글 기동 실패가 2분씩 반복되지 않게). 라벨은 `한글 조판(이 PC의 한글로 …)`,
+  `한글 조판(hwp2pdf 서버의 한글로 …)`, rhwp는 `rhwp 추정 조판(…)`. `--json`에 `resaved_by`.
 - **옛 worker 해제(namun-ji, 사용자 확인 후 수동)**: `schtasks /delete /tn hwp-agent-hwp2pdf /f`
   그리고 `%USERPROFILE%\.hwp-agent\`(inbox/outbox/render-inbox.ps1 사본) 삭제.
   `scripts/install-hwp2pdf-worker.ps1`·`render-inbox.ps1`은 저장소에서 제거했다.

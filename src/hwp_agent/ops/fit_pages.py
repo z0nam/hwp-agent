@@ -40,12 +40,12 @@ from ..render.rhwp import resolve_rhwp, rhwp_search_desc
 from .container import _rewrite_zip_preserving
 from .fit_tails import (
     _XML_DECL,
-    ENGINE_LABELS,
     _heading_identifiers,
     _hh,
     _hp,
     _para_text,
     _section_parts,
+    engine_label,
     hwp2pdf_resave_sections,
     usable_hwp2pdf,
 )
@@ -174,6 +174,8 @@ class PageFitDetection:
     notes: list[str]
     pages: dict[str, int] = field(default_factory=dict)
     applied: int = 0
+    #: engine "hwp2pdf": whose Hangul re-saved it (this PC / the server, #72)
+    resaved_by: str = ""
 
     @property
     def judged(self) -> bool:
@@ -181,7 +183,7 @@ class PageFitDetection:
 
     @property
     def engine_label(self) -> str:
-        label = ENGINE_LABELS[self.engine]
+        label = engine_label(self.engine, self.resaved_by)
         if len([k for k, v in self.pages.items() if v]) > 1:
             split = " · ".join(
                 f"{'한글' if k in ('hwp2pdf', 'document') else k} {v}쪽"
@@ -842,6 +844,11 @@ def _choose_mode(doc: _Doc, hwp2pdf: Hwp2PdfClient | None, use_hwp2pdf: bool,
     return "none", None
 
 
+def _resaved_by(measurer: _Measurer, engine: str) -> str:
+    client = measurer.client
+    return getattr(client, "resaved_by", "") if engine == "hwp2pdf" else ""
+
+
 def _counts(layout: _Layout) -> dict[str, int]:
     out: dict[str, int] = {}
     for pg in layout.pages:
@@ -905,7 +912,8 @@ def fit_pages(
         counts = _counts(layout)
         if dry_run or dst is None:
             fits = [p.fit for p in _plans(layout, doc, gap_threshold, max_lines, ladder)]
-            return PageFitDetection(fits, engine, notes, counts)
+            return PageFitDetection(fits, engine, notes, counts,
+                                    resaved_by=_resaved_by(measurer, engine))
 
         state: dict[tuple[str, int], tuple[int, int]] = {}
         decided: dict[tuple[int, int, int], PageFit] = {}
@@ -978,7 +986,8 @@ def fit_pages(
         tmp.replace(final)
         fits = sorted(decided.values(), key=lambda f: (f.section, f.page))
         applied = sum(1 for f in fits if f.status in ("applied", "unverified"))
-        return PageFitDetection(fits, engine, notes, counts, applied)
+        return PageFitDetection(fits, engine, notes, counts, applied,
+                                resaved_by=_resaved_by(measurer, engine))
 
 
 def _settle(pl: _Plan, ok: bool | None, lay: _Layout | None,

@@ -29,6 +29,7 @@ import re
 import shutil
 from collections import Counter
 from dataclasses import dataclass, field
+from math import ceil
 from pathlib import Path
 
 from hwpx.document import HwpxDocument
@@ -72,7 +73,7 @@ from .report_parts import (
     reference_headers,
 )
 from .styles import INSTRUCTION, bullet_glyph_name, read_style_system, role_map
-from .tablewidth import CHAR_W, compute_column_widths
+from .tablewidth import CHAR_W, fit_columns, wrapped_lines
 from .template import (
     FIGURE_TOKEN_RE,
     INSERTION_MARKERS,
@@ -562,6 +563,7 @@ def _resolve_cross_refs(
     lead_chapter: str | None = None,
     table_serial: bool = False,
     table_start: int = 0,
+    figure_serial: bool = False,
 ) -> None:
     """Resolve `{label:id}` / `{ref:id}` cross-references across the block list.
 
@@ -590,19 +592,24 @@ def _resolve_cross_refs(
     fmt = (
         (lambda n: f"표 {chapter}-{n}") if chapter and not table_serial else (lambda n: f"표 {n}")
     )
-    fig_fmt = (lambda n: f"그림 {chapter}-{n}") if chapter else (lambda n: f"그림 {n}")
+    fig_fmt = (
+        (lambda n: f"그림 {chapter}-{n}") if chapter and not figure_serial
+        else (lambda n: f"그림 {n}")
+    )
     for b in blocks:
         if per_chapter and isinstance(b, Block) and b.kind == "heading" and b.level == 1:
             # a new H1 restarts both sequences; a numberless one (요약·참고문헌) has
             # no chapter, so its captions read "표 N" / "그림 N" and don't count as 장
             chapter = chapter_label_of(b.raw_text or b.text)
-            figure_seq = 0
+            if not figure_serial:
+                figure_seq = 0
+                fig_fmt = (
+                    (lambda n, c=chapter: f"그림 {c}-{n}") if chapter
+                    else (lambda n: f"그림 {n}")
+                )
             if not table_serial:
                 table_seq = 0
                 fmt = (lambda n, c=chapter: f"표 {c}-{n}") if chapter else (lambda n: f"표 {n}")
-            fig_fmt = (
-                (lambda n, c=chapter: f"그림 {c}-{n}") if chapter else (lambda n: f"그림 {n}")
-            )
         if isinstance(b, TableBlock) and _is_summary_box(b):
             continue  # unnumbered (numberingType NONE): takes no table number
         if isinstance(b, TableBlock) and table_serial:
@@ -992,6 +999,40 @@ def _char_height_lookup(doc: HwpxDocument):
         return int(v) if v and v.isdigit() else None
 
     return height
+
+
+def _glyph_width_lookup(doc: HwpxDocument):
+    """Return ``charPrIDRef -> width of one CJK glyph`` (HWPUNIT): the letter height
+    narrowed by its 장평 (ratio) and 자간 (spacing), both percentages of it."""
+    height = _char_height_lookup(doc)
+    try:
+        cps = _hc.char_properties(_hc.first_header(doc))
+    except Exception:
+        cps = None
+
+    def width(char_id) -> int:
+        h = height(char_id)
+        if not h:
+            return CHAR_W
+        el = cps.find(f"{{{_HH}}}charPr[@id='{char_id}']")
+        pct = 0
+        for tag, default in (("ratio", 100), ("spacing", 0)):
+            node = el.find(f"{{{_HH}}}{tag}")
+            pct += int(node.get("hangul", default)) if node is not None else default
+        return max(1, h * pct // 100)
+
+    return width
+
+
+def _line_pitch(doc: HwpxDocument, para_id, letter: int) -> int:
+    """Height of one more line in a paragraph of *para_id* set in *letter*-high type."""
+    try:
+        pps = _hc.para_properties(_hc.first_header(doc))
+        el = pps.find(f"{{{_HH}}}paraPr[@id='{para_id}']")
+        sp = next(e for e in el.iter(f"{{{_HH}}}lineSpacing") if e.get("type") == "PERCENT")
+        return letter * int(sp.get("value")) // 100
+    except Exception:
+        return int(letter * 1.4)
 
 
 def _table_format(tbl, char_height=None) -> TableFormat:
@@ -1581,6 +1622,64 @@ def _box_line_metrics(p_el, char_height=None) -> tuple[int, int]:
     return int(CHAR_W * 1.6), CHAR_W
 
 
+#: closest a title box may come to the paper's left edge when it is widened (1 cm)
+_BOX_MIN_LEFT = 2835
+
+
+def _widen_box(rect, titles: list[str], glyph_width) -> None:
+    """Widen the box prototype *rect* until no word of *titles* is cut (#16).
+
+    The box grows to the left — its right edge faces the body text — and only when it
+    is placed from the paper's left edge, at most to :data:`_BOX_MIN_LEFT`. All copies
+    share the prototype's width, so the titles stay on one line down the page.
+    """
+    pos, sz = rect.find(f"{{{_HP}}}pos"), rect.find(f"{{{_HP}}}sz")
+    host = next(
+        (r for r in rect.iter(f"{{{_HP}}}run") if "{{title}}" in "".join(r.itertext())), None
+    )
+    if (
+        host is None or pos is None or sz is None
+        or pos.get("horzRelTo") != "PAPER" or pos.get("horzAlign") != "LEFT"
+    ):
+        return
+    glyph = glyph_width(host.get("charPrIDRef"))
+    need = max(
+        (w for t in titles for line in _word_widths(t, glyph) for w in line), default=0
+    )
+    old, left = int(sz.get("width", "0")), int(pos.get("horzOffset", "0"))
+    extra = min(need - old, left - _BOX_MIN_LEFT)
+    if extra <= 0 or not old:
+        return
+    new = old + extra
+    pos.set("horzOffset", str(left - extra))
+    for el in (sz, rect.find(f"{{{_HP}}}curSz")):
+        if el is not None:
+            el.set("width", str(new))
+    draw = rect.find(f"{{{_HP}}}drawText")
+    if draw is not None and draw.get("lastWidth"):
+        draw.set("lastWidth", str(new))
+    rot = rect.find(f"{{{_HP}}}rotationInfo")
+    if rot is not None:
+        rot.set("centerX", str(new // 2))
+    sca = rect.find(f".//{{{_HC}}}scaMatrix")
+    if sca is not None:
+        sca.set("e1", f"{float(sca.get('e1', '1')) * new / old:.6g}")
+
+
+def _box_titles(blocks: list) -> tuple[list[str], list[str]]:
+    """(section titles, table/figure titles) of *blocks*: what goes into the boxes."""
+    heads = [
+        b.text for b in blocks
+        if isinstance(b, Block) and b.kind == "heading" and b.level == 2
+    ]
+    caps = [b.caption for b in blocks if isinstance(b, TableBlock) and b.caption]
+    caps += [
+        b.caption if b.caption is not None else b.alt
+        for b in blocks if isinstance(b, FigureBlock)
+    ]
+    return heads, [_CAPTION_FRAMING_RE.sub("", c, count=1) for c in caps]
+
+
 def _grow_box(rect, height: int) -> None:
     """Raise *rect*'s height to *height*, keeping its drawing matrix consistent."""
     sz, cur = rect.find(f"{{{_HP}}}sz"), rect.find(f"{{{_HP}}}curSz")
@@ -1681,10 +1780,31 @@ def _title_box_sized(
                 host.text = host.text.replace("{{title}}", unmask_escapes(title or ""))
             content += plain_text(title or "")
         if content or whole:
-            em = width / glyph if glyph else 1
-            need += pitch * _wrapped_lines(content, em) if content else pitch
+            lines = sum(
+                wrapped_lines(words, ceil(_text_em(" ") * glyph), width)
+                for words in _word_widths(content, glyph)
+            ) if glyph else 1
+            need += pitch * max(1, lines)
     _grow_box(box, need)
     return box, need
+
+
+def _add_title_box(table_el, proto, label: str, title: str, *, run_writer=None) -> None:
+    """Put a filled copy of the title box *proto* beside a table (or figure table).
+
+    The box sits in the table's paragraph, anchored to it (vertRelTo PARA), so it
+    starts level with the table whatever page the table lands on."""
+    box = _title_box(
+        proto, label, title, shape_id=int(table_el.get("id") or 0) + 1, run_writer=run_writer,
+        label_token=(
+            SERIAL_LABEL_TOKEN if SERIAL_LABEL_TOKEN in _rect_text(proto) else "{{label}}"
+        ),
+    )
+    pos = box.find(f"{{{_HP}}}pos")
+    if pos is not None:
+        pos.set("vertRelTo", "PARA")
+        pos.set("vertOffset", "0")
+    table_el.addprevious(box)
 
 
 def _write_lines(first_p, lines: list[str], char, text_writer=None) -> None:
@@ -1825,36 +1945,38 @@ def _fit_table_width(table_el, text_width: int) -> None:
         cell_szs[-1].set("width", str(text_width - running))  # drift → last cell
 
 
-def _fit_table_width_by_content(table_el, block: TableBlock, text_width: int) -> None:
-    """Size columns by how much content each holds (default), summing to *text_width*.
+def _word_widths(text: str, glyph: int) -> list[list[int]]:
+    """*text* as drawn, as word widths (HWPUNIT) per line."""
+    text = _FOOTNOTE_REF_RE.sub("¹", rendered_text(plain_text(text)))
+    return [[ceil(_text_em(w) * glyph) for w in ln.split()] for ln in text.split("\n")]
 
-    Equal columns waste width when content piles into one column; this gives each
-    column a share by √(content) with a min-clamp so the longest word isn't cut
-    (shared with ``form autofit`` via :func:`compute_column_widths`). Every row is
-    still ``n_cols`` cells at this point (the note row is merged later), so one
-    per-column width applies to all rows.
+
+def _fit_table_width_by_content(
+    table_el, block: TableBlock, text_width: int, glyphs: list[int], inset: int
+) -> None:
+    """Size columns so as few cells as possible fold (default), summing to *text_width*.
+
+    Measured in each row's own letters (*glyphs*) with the cells' left+right *inset*
+    (see :func:`~.tablewidth.fit_columns`, #18). Every row is still ``n_cols`` cells
+    at this point (the note row is merged later), so one per-column width applies to
+    all rows.
     """
     ncols = block.n_cols
-    contents: list[float] = [0.0] * ncols
-    longest: list[int] = [0] * ncols
-    for row in block.rows:
-        for c in range(ncols):
-            cell = row[c] if c < len(row) else ""
-            contents[c] += len(cell)
-            longest[c] = max(longest[c], max((len(w) for w in cell.split()), default=0))
-    widths = compute_column_widths(contents, longest, text_width)
+    widths = fit_columns(
+        [
+            [_word_widths(row[c] if c < len(row) else "", g) for c in range(ncols)]
+            for row, g in zip(block.rows, glyphs, strict=True)
+        ],
+        text_width, space=ceil(_text_em(" ") * max(glyphs)), inset=inset,
+    )
     sz = table_el.find(f"{{{_HP}}}sz")
     if sz is not None:
         sz.set("width", str(text_width))
     for tr in table_el.findall(f"{{{_HP}}}tr"):
-        cell_szs = [tc.find(f"{{{_HP}}}cellSz") for tc in tr.findall(f"{{{_HP}}}tc")]
-        cell_szs = [c for c in cell_szs if c is not None]
-        if len(cell_szs) == ncols:
-            for c, csz in enumerate(cell_szs):
+        for c, tc in enumerate(tr.findall(f"{{{_HP}}}tc")):
+            csz = tc.find(f"{{{_HP}}}cellSz")
+            if csz is not None:
                 csz.set("width", str(widths[c]))
-        else:  # already-merged/odd row: fill the width so the row still sums right
-            for csz in cell_szs:
-                csz.set("width", str(text_width))
 
 
 _CELL_LINE_SPACING_MAX = 140  # % — body spacing above this is too airy for table cells
@@ -1904,6 +2026,38 @@ def _tight_cell_para_pr(doc: HwpxDocument, base_para_pr_id, cache: dict[str, str
         return key
 
 
+def _word_break_para_pr(doc: HwpxDocument, base_para_pr_id, cache: dict[str, str]):
+    """Variant of *base_para_pr_id* that breaks lines between words only (#16).
+
+    The value reads backwards: Hangul breaks a ``BREAK_WORD`` paragraph between words
+    (어절) and a ``KEEP_WORD`` one between any two letters (글자) — checked in
+    Hancom's own render, where the KEEP_WORD section box was the one cutting words."""
+    if base_para_pr_id is None:
+        return None
+    key = str(base_para_pr_id)
+    if key in cache:
+        return cache[key]
+    cache[key] = key
+    header = _hc.first_header(doc)
+    pps = _hc.para_properties(header)
+    base = pps.find(f"{{{_HH}}}paraPr[@id='{key}']") if pps is not None else None
+    if base is None:
+        return key
+    brk = base.find(f"{{{_HH}}}breakSetting")
+    if brk is None or brk.get("breakNonLatinWord") == "BREAK_WORD":
+        return key
+    new = copy.deepcopy(base)
+    all_pr = pps.findall(f"{{{_HH}}}paraPr")
+    new_id = str(max(int(p.get("id")) for p in all_pr if (p.get("id") or "").isdigit()) + 1)
+    new.set("id", new_id)
+    new.find(f"{{{_HH}}}breakSetting").set("breakNonLatinWord", "BREAK_WORD")
+    pps.append(new)
+    pps.set("itemCnt", str(len(all_pr) + 1))
+    header.mark_dirty()
+    cache[key] = new_id
+    return new_id
+
+
 def _text_em(seg: str) -> float:
     """Rendered width of *seg* in ems: CJK/fullwidth = 1, ASCII/Latin ≈ 0.55 (#93)."""
     return sum(1.0 if ord(ch) >= 0x1100 else 0.55 for ch in seg)
@@ -1922,60 +2076,56 @@ def _wrapped_lines(seg: str, em_per_line: float) -> int:
     return lines
 
 
-def _grow_rows_for_content(table_el, row_texts: list[list[str]]) -> None:
-    """Grow each row's cell height to the lines its content needs.
+def _cell_inset(margin) -> int:
+    """Left + right of a cell's margins. A cell without its own (hasMargin=0) stores
+    -1 as 4294967295; that is "use the table's", not a 4-billion-unit inset."""
+    if margin is None:
+        return 0
+    return sum(v for k in ("left", "right") if 0 <= (v := int(margin.get(k, "0"))) < 2**31)
 
-    The tight single-line seed (:func:`_tight_row_height`) fixes the single-line bloat
-    of issue #21, but rhwp — unlike Hangul — does **not** auto-grow a cell to fit
-    overflowing text, so a genuinely multi-line cell left at the one-line seed is
-    clipped in the rhwp preview (and in a template whose rows were tall, this would be
-    a visible regression). Estimate the wrapped-line count per cell from its fitted
-    column width (``CHAR_W`` ≈ one CJK glyph) and set the row height to
-    ``seed × max_lines``. Hangul still reconciles the exact height on open; this just
-    keeps the deterministic preview honest and bounds any over-estimate to whole lines.
+
+def _grow_rows_for_content(
+    table_el, row_texts: list[list[str]], glyphs: list[int] | None = None,
+    pitches: list[int] | None = None,
+) -> None:
+    """Grow each row from its one-line height to the lines its content needs.
+
+    A row is its one-line height plus one line *pitch* per further line, so rows of
+    equal line count are equally tall and the space above and below the text is the
+    same in all of them (#19). rhwp — unlike Hangul — does **not** grow a cell to fit
+    its text, so a multi-line row left at one line would be clipped there; Hangul takes
+    the height as a minimum, so an over-estimate would stay as blank space. Lines are
+    therefore counted in the row's own letters (*glyphs*, CJK glyph width in HWPUNIT),
+    broken between words as the cell paragraphs are.
 
     *row_texts* is aligned with the table's ``<hp:tr>`` data rows; the merged note
-    row after them has its own measure (:func:`_grow_note_row`). Length is measured on
-    the **rendered** text (:func:`plain_text` — ``**``/``*`` delimiters aren't drawn, so
-    counting them would push a fitting row onto a phantom extra line).
+    row after them has its own measure (:func:`_grow_note_row`).
     """
     rows = table_el.findall(f"{{{_HP}}}tr")
-    for tr, texts in zip(rows, row_texts, strict=False):
+    glyphs = glyphs or [CHAR_W] * len(row_texts)
+    pitches = pitches or [int(g * 1.4) for g in glyphs]
+    for tr, texts, glyph, pitch in zip(rows, row_texts, glyphs, pitches, strict=False):
         cells = tr.findall(f"{{{_HP}}}tc")
         max_lines = 1
-        for c, tc in enumerate(cells):
+        for tc, text in zip(cells, texts, strict=False):
             sz = tc.find(f"{{{_HP}}}cellSz")
             if sz is None:
                 continue
-            width = int(sz.get("width", "0"))
-            mg = tc.find(f"{{{_HP}}}cellMargin")
-            inset = 0
-            if mg is not None:
-                # a cell without its own margin (hasMargin=0) stores -1 as 4294967295;
-                # that is "use the table's", not a 4-billion-unit inset
-                inset = sum(
-                    v for k in ("left", "right")
-                    if 0 <= (v := int(mg.get(k, "0"))) < 2**31
-                )
-            usable = max(width - inset, CHAR_W)
-            em_per_line = max(1.0, usable / CHAR_W)  # CJK glyphs per line (coarse)
-            # rendered text: emphasis delimiters aren't drawn and a [^id] reference
-            # becomes a one-glyph superscript mark, so neither counts toward wrapping
-            text = (
-                _FOOTNOTE_REF_RE.sub("¹", rendered_text(plain_text(texts[c])))
-                if c < len(texts) else ""
-            )
-            lines = sum(_wrapped_lines(seg, em_per_line) for seg in text.split("\n")) or 1
-            max_lines = max(max_lines, lines)
+            inset = _cell_inset(tc.find(f"{{{_HP}}}cellMargin"))
+            usable = max(int(sz.get("width", "0")) - inset, glyph)
+            space = ceil(_text_em(" ") * glyph)
+            max_lines = max(max_lines, sum(
+                wrapped_lines(words, space, usable) for words in _word_widths(text, glyph)
+            ))
         if max_lines > 1:
             for tc in cells:
                 sz = tc.find(f"{{{_HP}}}cellSz")
                 if sz is not None and sz.get("height", "0").isdigit():
-                    sz.set("height", str(int(sz.get("height")) * max_lines))
+                    sz.set("height", str(int(sz.get("height")) + (max_lines - 1) * pitch))
 
 
 def _grow_note_row(tc, note: str, glyph: int) -> None:
-    """Grow a table's note row past its one-line height for *note*'s further lines,
+    """Grow a table's (or figure's) note row past its one-line height for *note*'s further lines,
     and clear it of the table's bottom rule.
 
     Measured in the note's own letters (*glyph*, HWPUNIT), which are smaller than the
@@ -2139,7 +2289,7 @@ def _build_summary_box(
 def _build_table(
     doc, section, block: TableBlock, fmt, body_style, body_para, ref_el, chapter=None,
     *, equal_columns: bool = False, text_writer=None, para_resolver=None,
-    run_writer=None, title_box=None,
+    run_writer=None, title_box=None, cell_para_resolver=None,
 ):
     """Create a table sized to *block*, styled by *fmt*'s zones, and fill its cells.
 
@@ -2179,12 +2329,21 @@ def _build_table(
 
     # fit the table to the text column (expand small tables, clamp wide ones) before
     # styling, so a later note-row merge sums the already-fitted cell widths
+    def row_char(r: int):
+        if fmt is None:
+            return None
+        return (fmt.header if block.has_header and r == 0 else fmt.body).char
+
+    glyph_of = _glyph_width_lookup(doc)
+    glyphs = [glyph_of(row_char(r)) for r in range(len(data_rows))]
     tw = _text_width(section)
     if tw:
         if equal_columns:
             _fit_table_width(table.element, tw)
         else:
-            _fit_table_width_by_content(table.element, block, tw)
+            _fit_table_width_by_content(
+                table.element, block, tw, glyphs, _cell_inset(fmt.body.margin if fmt else None)
+            )
 
     last_data = len(data_rows) - 1
     for r, row in enumerate(data_rows):
@@ -2205,7 +2364,7 @@ def _build_table(
                 cell.element.set("header", "1")  # repeat across page breaks
             _style_cell(
                 cell, zone, c, ncols, row[c] if c < len(row) else "", text_writer,
-                para_resolver=para_resolver,
+                para_resolver=cell_para_resolver or para_resolver,
             )
 
     if has_note:  # note/source row: one merged, hidden-bordered cell (kept if empty)
@@ -2240,21 +2399,10 @@ def _build_table(
 
     # caption "<표 N-M> {title}" cloned from the reference (auto-number + 표제목 style)
     if block.caption and title_box is not None:
-        # the box sits in the table's paragraph, anchored to it (vertRelTo PARA), so it
-        # starts level with the table whatever page the table lands on
-        anchor = title_box.find(f"{{{_HP}}}pos")
-        box = _title_box(
-            title_box, f"<{block.caption_label or '표'}>", block.caption,
-            shape_id=int(table.element.get("id") or 0) + 1, run_writer=run_writer,
-            label_token=(
-                SERIAL_LABEL_TOKEN if SERIAL_LABEL_TOKEN in _rect_text(title_box) else "{{label}}"
-            ),
+        _add_title_box(
+            table.element, title_box, f"<{block.caption_label or '표'}>", block.caption,
+            run_writer=run_writer,
         )
-        pos = box.find(f"{{{_HP}}}pos")
-        if anchor is not None and pos is not None:
-            pos.set("vertRelTo", "PARA")
-            pos.set("vertOffset", "0")
-        table.element.addprevious(box)
     elif block.caption and (ref_el is None or ref_el.find(f"{{{_HP}}}caption") is None):
         # the template has no captioned reference table (정책이슈브리프): a literal
         # "<표 Ⅱ-1> title" body-style caption instead of silently dropping it
@@ -2288,11 +2436,15 @@ def _build_table(
     # grow multi-line rows off the tight seed (rhwp doesn't auto-grow), then set the
     # table box to rows + caption — after the caption is attached, so it's counted
     row_texts = [list(r) for r in data_rows]
-    _grow_rows_for_content(table.element, row_texts)
+    letter = _char_height_lookup(doc)
+    pitches = [
+        _line_pitch(doc, table.cell(r, 0).paragraphs[0].para_pr_id_ref, letter(row_char(r)) or CHAR_W)
+        for r in range(len(data_rows))
+    ]
+    _grow_rows_for_content(table.element, row_texts, glyphs, pitches)
     if has_note and block.note:
         _grow_note_row(
-            table.cell(total_rows - 1, 0).element, block.note,
-            _char_height_lookup(doc)(fmt.note.char) or CHAR_W,
+            table.cell(total_rows - 1, 0).element, block.note, letter(fmt.note.char) or CHAR_W
         )
     _fit_table_height(table.element)
     return table
@@ -2453,7 +2605,7 @@ def _figure_max_height(page_h: int | None, tel) -> int | None:
 def _build_figure(
     doc, section, fig: FigureBlock, *, base_dir: Path, cap_src, note_zone,
     body_style, body_para, body_char, ref_el, para_cache: dict,
-    text_writer=None, run_writer=None, warnings: list[str],
+    text_writer=None, run_writer=None, warnings: list[str], title_box=None,
 ):
     """Build *fig* as a 1-column, 2-row borderless table (issue #31).
 
@@ -2505,24 +2657,28 @@ def _build_figure(
     zone.left_bf = zone.mid_bf = zone.right_bf = nofill
     if zone.style is None:
         zone.style, zone.para, zone.char = body_style, body_para, body_char
-    lines = fig.note.split("\n") if fig.note else [""]
     note_cell = table.cell(1, 0)
     _style_cell(note_cell, zone, 0, 1, fig.note or "", text_writer)
     note_sz = note_cell.element.find(f"{{{_HP}}}cellSz")
     seed = zone.height if zone.height and int(zone.height or 0) > 0 else None
     seed_h = int(seed) if seed else int(CHAR_W * 1.6)
-    seed_h += _note_gap(note_cell.element)
     if note_sz is not None:
         note_sz.set("height", str(seed_h))
     for tc in tel.iter(f"{{{_HP}}}tc"):
         tc.set("borderFillIDRef", nofill)
 
-    cap = _figure_caption(
-        cap_src, fig.display, fig.caption if fig.caption is not None else fig.alt, tw, body_style=body_style, body_para=body_para,
-        body_char=body_char, run_writer=run_writer,
+    title = fig.caption if fig.caption is not None else fig.alt
+    if title_box is not None:  # titled like the template's tables (#16)
+        _add_title_box(tel, title_box, f"[{fig.display}]", title, run_writer=run_writer)
+    else:
+        cap = _figure_caption(
+            cap_src, fig.display, title, tw, body_style=body_style, body_para=body_para,
+            body_char=body_char, run_writer=run_writer,
+        )
+        tel.find(f"{{{_HP}}}tr").addprevious(cap)
+    _grow_note_row(
+        note_cell.element, fig.note or "", _char_height_lookup(doc)(zone.char) or CHAR_W
     )
-    tel.find(f"{{{_HP}}}tr").addprevious(cap)
-    _grow_rows_for_content(tel, [[""], ["\n".join(lines)]])
 
     # top cell: the picture
     pic_cell = table.cell(0, 0)
@@ -3085,6 +3241,7 @@ def fill_from_markdown(
     caption_box: bool = True,
     table_numbering: str | None = None,
     warn_repeated_footnotes: bool = True,
+    box_titles: tuple[list[str], list[str]] | None = None,
 ) -> AuthorResult:
     """Fill a template from Markdown, styled with its own outline styles.
 
@@ -3233,8 +3390,10 @@ def fill_from_markdown(
         # a title wraps in the narrow box: justified, its short lines spread their words
         # across the box, so the box paragraphs are left-aligned
         box_para_cache: dict[str, str] = {}
+        box_break_cache: dict[str, str] = {}
         for bp in proto.iter(f"{{{_HP}}}p"):
             left = _left_para_pr(doc, bp.get("paraPrIDRef"), box_para_cache)
+            left = _word_break_para_pr(doc, left, box_break_cache)
             if left is not None:
                 bp.set("paraPrIDRef", left)
 
@@ -3289,6 +3448,7 @@ def fill_from_markdown(
     none_heading_cache: dict[str, str] = {}
     outline_cache: dict[tuple[str, int], str] = {}
     cell_para_cache: dict[str, str] = {}
+    word_break_cache: dict[str, str] = {}
     outline_numbering_id: str | None = None
     outline_tried = False
 
@@ -3472,7 +3632,14 @@ def fill_from_markdown(
         per_chapter=per_chapter, lead_chapter=lead_chapter,
         table_serial=table_serial,
         table_start=_count_titled_tables(doc) if table_serial else 0,
+        figure_serial=table_serial,  # figures follow the tables' numbering (#16)
     )
+    heads, caps = _box_titles(blocks)
+    if box_titles is not None:  # a build: the titles of all its parts
+        heads, caps = box_titles
+    for proto, titles in ((h2_box_proto, heads), (title_box_proto, caps)):
+        if proto is not None:
+            _widen_box(proto, titles, _glyph_width_lookup(doc))
     if any(isinstance(b, TableBlock) for b in blocks) and not designated:
         result.warnings.append(
             "no {{table…}} token found — generated tables use "
@@ -3565,7 +3732,8 @@ def fill_from_markdown(
                 if isinstance(block, TableBlock) and block.unit:
                     h2_used += body_pitch
                 if (
-                    isinstance(block, TableBlock) and block.caption
+                    (isinstance(block, FigureBlock)
+                     or isinstance(block, TableBlock) and block.caption)
                     and title_box_proto is not None and h2_used < h2_need
                 ):
                     # its own title box hangs in the same column: start it below the
@@ -3630,6 +3798,7 @@ def fill_from_markdown(
                 body_char=doc.styles.get(body_style).char_pr_id_ref if body_style else None,
                 ref_el=ref_element_copy, para_cache=figure_para_cache,
                 text_writer=write_text, run_writer=add_runs, warnings=result.warnings,
+                title_box=title_box_proto,
             )
             place(table.paragraph.element)
             result.placed += 1
@@ -3660,6 +3829,10 @@ def fill_from_markdown(
                 text_writer=write_text,
                 para_resolver=lambda base, txt: _tight_cell_para_pr(
                     doc, resolve_para(base, txt), cell_para_cache
+                ),
+                cell_para_resolver=lambda base, txt: _word_break_para_pr(
+                    doc, _tight_cell_para_pr(doc, resolve_para(base, txt), cell_para_cache),
+                    word_break_cache,
                 ),
                 run_writer=add_runs,
                 title_box=title_box_proto,
@@ -3910,6 +4083,12 @@ def fill_sections(
     try:
         src: Path | str = template
         last = len(parts) - 1
+        # title boxes get one width through the whole document, not one per part
+        titles = [
+            _box_titles(parse_markdown(md, math=math, literal_bullets=literal_bullets))
+            for _, md in parts
+        ]
+        box_titles = ([t for h, _ in titles for t in h], [t for _, c in titles for t in c])
         for i, (token, markdown) in enumerate(parts):
             dest = final_out if i == last else tmp_dir / f"step{i}.hwpx"
             res = fill_from_markdown(
@@ -3932,6 +4111,7 @@ def fill_sections(
                 caption_box=caption_box,
                 table_numbering=table_numbering,
                 warn_repeated_footnotes=False,  # counted over all parts below
+                box_titles=box_titles,
             )
             agg.footnote_uses += res.footnote_uses
             agg.placed += res.placed

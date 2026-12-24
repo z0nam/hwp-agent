@@ -261,20 +261,22 @@ def find_toc_section(sections: dict[str, etree._Element]) -> str | None:
     return None
 
 
-def _title_box_of(obj):
-    """The table-title text box ``write`` puts right before a table instead of a
-    caption (#82): a sibling ``<hp:rect>`` in the table's run reading "<표 …"."""
+def _title_box_of(obj, kind: str):
+    """The title text box ``write`` puts right before a table (#82) or figure table
+    (#16) instead of a caption: a sibling ``<hp:rect>`` in the table's run reading
+    "<표 …" / "[그림 …"."""
     prev = obj.getprevious()
     if prev is None or prev.tag != _hp("rect"):
         return None
     text = "".join(t.text or "" for t in prev.iter(_hp("t"))).lstrip()
-    return prev if text.startswith(("<표", "〈표")) else None
+    heads = ("<표", "〈표") if kind == "table" else ("[그림",)
+    return prev if text.startswith(heads) else None
 
 
 def _caption_entries(obj, kind: str, autonum: dict) -> TocEntry | None:
     cap = obj.find(_hp("caption"))
-    if cap is None and kind == "table":
-        cap = _title_box_of(obj)
+    if cap is None:
+        cap = _title_box_of(obj, kind)
     if cap is None:
         return None
     text = " ".join(

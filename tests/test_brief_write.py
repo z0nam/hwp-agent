@@ -103,7 +103,7 @@ def test_br_in_a_cell_starts_a_paragraph(tmp_path: Path) -> None:
     assert paras[2].find(f".//{HP}footNote") is not None
     assert "<br>" in _text(rows[2])  # escaped: literal
     heights = [int(r.find(f"{HP}tc/{HP}cellSz").get("height")) for r in rows]
-    assert heights[1] == 3 * heights[2]
+    assert heights[1] == heights[2] + 2 * (900 * 130 // 100)  # 9pt lines at 130%
     assert "첫 줄<br>둘째 줄<br>셋째" in extract_markdown(out)
 
 

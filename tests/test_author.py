@@ -475,7 +475,7 @@ def test_table_cell_height_is_tight_and_grows(tmp_path: Path) -> None:
 
     Regression guard: previously every data row inherited the reference's saved body
     height, so a template with one tall sample row bloated every generated row. Now a
-    short row is tight and a long-content row grows in whole-line multiples, and the
+    short row is tight and a long-content row grows by whole lines (#19), and the
     table box = sum of the row heights (not add_table's loose default)."""
     from hwpx.document import HwpxDocument
 
@@ -487,7 +487,7 @@ def test_table_cell_height_is_tight_and_grows(tmp_path: Path) -> None:
         "| 짧음 | 한 줄 |\n"
         f"| 긺 | {long_cell} |\n"
     )
-    fill_from_markdown(TYPE1, md, output=out)
+    fill_from_markdown(_FN_TPL, md, output=out)
     doc = HwpxDocument.open(str(out))
     tbl, _sec = _find_authored_table(doc, "짧음")
     assert tbl is not None
@@ -503,7 +503,7 @@ def test_table_cell_height_is_tight_and_grows(tmp_path: Path) -> None:
     heights = [row_h(tr) for tr in rows]
     short, long_ = heights[1], heights[2]  # header, short, long
     assert long_ > short  # the multi-line row grew off the single-line seed
-    assert long_ % short == 0  # grew by a whole number of lines
+    assert (long_ - short) % (900 * 130 // 100) == 0  # whole lines: 9pt at 130%
 
     # table box = summed rows + the top caption's extent (Hangul counts the caption
     # inside the tbl height), not add_table's loose default (rowCnt × 3600). The

@@ -2372,20 +2372,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--equal-columns",
         dest="equal_columns",
         action="store_true",
-        help="keep generated table columns equal-width (default: size columns by content)",
+        help="keep generated table columns equal-width (default: fold as few cells as possible)",
     )
     wr.add_argument(
         "--no-caption-box",
         dest="caption_box",
         action="store_false",
-        help="table titles as ordinary captions even when the template has a "
+        help="table and figure titles as ordinary captions even when the template has a "
         "{{table_title_box}} text box (default: fill a copy of that box per table)",
     )
     wr.add_argument(
         "--table-numbering",
         choices=("serial", "chapter"),
         default=None,
-        help="table numbers: serial '<표 1>' through the document, or per chapter "
+        help="table and figure numbers: serial '<표 1>' through the document, or per chapter "
         "'<표 Ⅱ-1>' (default: what the template's title box declares, else per chapter)",
     )
     wr.add_argument(

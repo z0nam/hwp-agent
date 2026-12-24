@@ -44,7 +44,7 @@ from pathlib import Path
 from hwpx.document import HwpxDocument
 
 from .equation import math_pieces
-from .figures import FIGURE_FRAMING_RE, figure_parts, figure_source
+from .figures import FIGURE_FRAMING_RE, figure_caption_el, figure_parts, figure_source
 from .links import hyperlink_url
 from .styles import role_map
 from .toc import _autonum_values
@@ -417,7 +417,7 @@ def _emit_figure(lines: list[str], tbl, pic, notes: list[str]) -> None:
     ``{#id}`` come from the picture's alt text, and each paragraph of the lower cell
     is one 출처/주 line directly under the image line.
     """
-    cap = tbl.find(f"{{{_HP}}}caption")
+    cap = figure_caption_el(tbl)
     title = " ".join(
         _p_text(p, notes, deep=True).strip() for p in cap.iter(f"{{{_HP}}}p")
     ).strip() if cap is not None else ""

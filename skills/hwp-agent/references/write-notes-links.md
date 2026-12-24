@@ -18,7 +18,8 @@ uses the template's 「각주」 style (body style if none) and the section's
 
 - Definitions may sit anywhere (usually at the end); they are removed from the
   body. References work in body text **and table cells**.
-- Referencing the same id twice makes two notes (Hangul has no re-reference).
+- Referencing the same id twice makes two notes with the same text (Hangul has no
+  re-reference), and later numbers shift. `write`/`build` warn and name the ids.
 - A `[^id]` with no definition stays literal and a definition nobody references
   is dropped — both are reported as warnings; fix the typo and re-run.
 - `extract` does the inverse (`<hp:footNote>` → `[^n]` + definitions at the end),

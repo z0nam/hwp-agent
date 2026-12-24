@@ -76,6 +76,19 @@ class FigureBlock:
     # caption title taken from a "[그림 …] 제목" line written directly above the
     # image line (#110); None → the alt text is the caption, as before
     caption: str | None = None
+    # "|88%" / "|400px" from each image's alt text, aligned with ``paths`` (#13)
+    widths: list[tuple[float, str] | None] = field(default_factory=lambda: [None])
+
+    def fit_width(self, text_width: int) -> int:
+        """Width (HWPUNIT) the pictures share: the sizes asked for, added up and
+        capped at *text_width*; the full width unless every picture has one."""
+        if not self.widths or any(w is None for w in self.widths):
+            return text_width
+        total = sum(
+            text_width * n / 100 if unit == "%" else n * _PX_TO_HWPUNIT
+            for n, unit in self.widths
+        )
+        return max(1, min(text_width, round(total)))
 
     @property
     def paths(self) -> list[str]:
@@ -84,6 +97,7 @@ class FigureBlock:
     def absorb(self, other: "FigureBlock") -> None:
         """Merge *other*'s images into this figure (one number, several pictures)."""
         self.more_paths.extend(other.paths)
+        self.widths.extend(other.widths)
         if not self.alt:
             self.alt = other.alt
         if self.label is None:
@@ -92,6 +106,21 @@ class FigureBlock:
 
 def _clean_path(path: str) -> str:
     return path[1:-1] if path.startswith("<") and path.endswith(">") else path
+
+
+#: a size at the end of the alt text: ``캡션|88%`` / ``캡션|400px`` (#13)
+_ALT_SIZE_RE = re.compile(r"\s*\|\s*(\d+(?:\.\d+)?)\s*(%|px)\s*$", re.IGNORECASE)
+
+
+def _figure(alt: str, path: str, label: str | None = None) -> FigureBlock:
+    """One image token as a figure, its alt text split into caption and size."""
+    size = _ALT_SIZE_RE.search(alt)
+    width = None
+    if size:
+        alt = alt[: size.start()]
+        if float(size.group(1)) > 0:
+            width = (float(size.group(1)), size.group(2).lower())
+    return FigureBlock(alt=alt.strip(), path=_clean_path(path), label=label, widths=[width])
 
 
 def parse_figure_line(line: str) -> FigureBlock | None:
@@ -104,7 +133,7 @@ def parse_figure_line(line: str) -> FigureBlock | None:
     if multi:
         singles = [FIGURE_LINE_RE.match(t.group(0)) for t in IMG_TOKEN_RE.finditer(multi.group("imgs"))]
         figs = [
-            FigureBlock(alt=m.group("alt").strip(), path=_clean_path(m.group("path")))
+            _figure(m.group("alt"), m.group("path"))
             for m in singles if m
         ]
         if len(figs) >= 2:
@@ -116,10 +145,7 @@ def parse_figure_line(line: str) -> FigureBlock | None:
     m = FIGURE_LINE_RE.match(line)
     if not m:
         return None
-    path = m.group("path")
-    if path.startswith("<") and path.endswith(">"):
-        path = path[1:-1]
-    return FigureBlock(alt=m.group("alt").strip(), path=path, label=m.group("label"))
+    return _figure(m.group("alt"), m.group("path"), m.group("label"))
 
 
 #: a CommonMark backslash escape of ASCII punctuation (``\_`` → ``_``)
@@ -400,32 +426,44 @@ def borderless_fill(doc) -> str | None:
 
 
 def centered_para_pr(doc, base_para_pr_id, cache: dict[str, str]) -> str | None:
-    """A CENTER-aligned, margin-free variant of *base_para_pr_id* (for the image cell).
+    """:func:`aligned_para_pr`, centred (for the image cell)."""
+    return aligned_para_pr(doc, base_para_pr_id, cache, "CENTER")
+
+
+def aligned_para_pr(
+    doc, base_para_pr_id, cache: dict[str, str], align: str, *, keep_with_next: bool = False
+) -> str | None:
+    """A margin-free variant of *base_para_pr_id* with *align* as its alignment.
 
     Body paragraphs often carry a left margin or first-line indent (the house form's
     body is indented 5600), which would push a full-width picture off its cell. The
-    variant zeroes indent/left/right/prev/next and centres the line.
+    variant zeroes indent/left/right/prev/next. *keep_with_next* keeps the line on
+    the page of the paragraph after it. *cache* is keyed by shape and variant.
     """
     if base_para_pr_id is None:
         return None
-    key = str(base_para_pr_id)
+    base_id = str(base_para_pr_id)
+    key = f"{base_id}/{align}/{int(keep_with_next)}"
     if key in cache:
         return cache[key]
     header = _header(doc)
     pps = _hc.para_properties(header)
-    base = pps.find(f"{{{_HH}}}paraPr[@id='{key}']") if pps is not None else None
+    base = pps.find(f"{{{_HH}}}paraPr[@id='{base_id}']") if pps is not None else None
     if base is None:
-        cache[key] = key
-        return key
+        cache[key] = base_id
+        return base_id
     new = copy.deepcopy(base)
     ids = [int(p.get("id")) for p in pps.findall(f"{{{_HH}}}paraPr")
            if (p.get("id") or "").isdigit()]
     new.set("id", str(max(ids, default=-1) + 1))
-    align = new.find(f"{{{_HH}}}align")
-    if align is None:
-        align = new.makeelement(f"{{{_HH}}}align", {"vertical": "BASELINE"})
-        new.insert(0, align)
-    align.set("horizontal", "CENTER")
+    align_el = new.find(f"{{{_HH}}}align")
+    if align_el is None:
+        align_el = new.makeelement(f"{{{_HH}}}align", {"vertical": "BASELINE"})
+        new.insert(0, align_el)
+    align_el.set("horizontal", align)
+    brk = new.find(f"{{{_HH}}}breakSetting")
+    if keep_with_next and brk is not None:
+        brk.set("keepWithNext", "1")
     heading = new.find(f"{{{_HH}}}heading")
     if heading is not None:  # never an outline/bullet paragraph
         heading.set("type", "NONE")

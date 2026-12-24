@@ -88,8 +88,13 @@ convention.
   autonum supplies it. Typing it produces a doubled `<표 부록-1> <표 부록-1>` prefix.
   Just write the title text (e.g. `참여자 효과 자료 신뢰도 등급`); the tool also
   strips a leading framing defensively if it slips in.
-- A **note/source row** = lines directly below starting with `주)` / `출처)` /
-  `자료:`. With no such line the note row stays empty.
+- A **note/source row** = lines below the table starting with `주)` / `출처)` /
+  `자료:` (one blank line before each is fine), one paragraph per line. With no
+  such line the note row stays empty. A template without a note row gets them as
+  small left-aligned lines under the table.
+- A **unit line** `(단위: 명)` above the table — before or after the caption line —
+  becomes a small right-aligned line above the table, never the caption.
+- `<br>` in a cell starts a new paragraph in that cell (`\<br>` stays text).
 - Pass the chapter label explicitly: `--chapter 7` (or `--chapter 가`,
   `--chapter Ⅲ` — any label renders verbatim). **Auto-detection is
   unreliable** on real institutional documents (chapter titles live inside

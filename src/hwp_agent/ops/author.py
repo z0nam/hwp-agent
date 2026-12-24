@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import re
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,6 +42,7 @@ from .figures import (
     FIGURE_FRAMING_RE,
     FigureBlock,
     add_bin_image,
+    aligned_para_pr,
     body_height,
     borderless_fill,
     box_fill,
@@ -136,6 +138,10 @@ _INLINE_RE = re.compile(r"\*\*(.+?)\*\*|(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
 _ORDERED_RE = re.compile(r"^(\s*)\d+[.)]\s+(.*)$")
 # a table note/source line: 주) / 주: / <주> / 출처) / 자료: …
 _NOTE_RE = re.compile(r"^\s*<?\s*(주|출처|자료)\s*[>)\].:]")
+# a unit line above a table: (단위: 명) — not its caption (#14)
+_UNIT_RE = re.compile(r"^\s*[(（]\s*단위\s*[:：].*[)）]\s*$")
+# a line break inside a table cell (#12); an escaped `\<br>` is masked before this runs
+_BR_RE = re.compile(r"\s*<br\s*/?>\s*", re.IGNORECASE)
 # HTML comments are stripped from the source before parsing. Authors use
 # `<!-- … -->` to comment-out drafts / TODOs / earlier sections; they shouldn't
 # leak into the rendered output. Supports inline and block (multi-line) forms.
@@ -205,6 +211,8 @@ class Block:
     text: str  # raw inline text (** / * markers kept; segmented at fill time)
     blank_before: int = 0  # blank lines that preceded this block in the Markdown
     raw_text: str = ""  # headings: title before number stripping (see Q: literal ladders)
+    # paragraphs: the physical lines joined into ``text``
+    src_lines: list[str] = field(default_factory=list, repr=False, compare=False)
 
 
 @dataclass
@@ -218,11 +226,13 @@ class Segment:
 class TableBlock:
     """A simple (rectangular) Markdown pipe table."""
 
-    rows: list[list[str]]  # rows[0] is the header when has_header is True
+    # rows[0] is the header when has_header is True; a ``<br>`` in a cell is a "\n"
+    rows: list[list[str]]
     aligns: list[str]  # "left" | "center" | "right" per column
     has_header: bool = True
     caption: str | None = None  # title line directly above the table
-    note: str | None = None  # 주)/출처) line(s) directly below the table
+    note: str | None = None  # 주)/출처) line(s) below the table
+    unit: str | None = None  # "(단위: …)" line above the table
     blank_before: int = 0  # blank lines that preceded this block in the Markdown
     # per-chapter numbering (#92): when ``number`` is set the caption gets a literal
     # "<표 {chapter}-{number}>" (Hangul's autoNum never resets per chapter)
@@ -250,6 +260,8 @@ class AuthorResult:
     equations: int = 0  # equation objects created ($…$ / $$…$$)
     figures: int = 0  # figure tables created (![alt](path))
     warnings: list[str] = field(default_factory=list)
+    #: references per footnote ``(id, text)`` — a build adds them up over its parts
+    footnote_uses: Counter = field(default_factory=Counter)
     meta: dict | None = None  # cover/colophon fill summary (report_meta.MetaResult)
     toc: dict | None = None  # 목차 fill summary (build / write, toc.TocResult.summary)
 
@@ -353,6 +365,18 @@ def extract_footnote_defs(
             i += 1
         defs[fid] = text  # a later redefinition wins (last-one, like pandoc warns)
     return "\n".join(out), defs
+
+
+def _repeated_footnotes_warning(uses: Counter) -> list[str]:
+    """One warning naming the footnotes referenced more than once (#11): each
+    reference makes its own note, so the text repeats and later numbers shift."""
+    repeated = [f"[^{fid}] ×{n}" for (fid, _), n in uses.items() if n > 1]
+    if not repeated:
+        return []
+    return [
+        "footnote(s) referenced more than once — each reference made its own note with "
+        "the same text: " + ", ".join(repeated)
+    ]
 
 
 def _xml_escape(s: str) -> str:
@@ -486,6 +510,33 @@ def _split_table_row(line: str) -> list[str]:
     return [_unmask_math(c.strip(), spans) for c in s.split("|")]
 
 
+def _cell_breaks(cell: str) -> str:
+    """*cell* with each ``<br>`` as a newline: one paragraph per line (#12).
+
+    A ``**bold**`` span across a break is closed and reopened, so the per-line
+    emphasis parser doesn't leave its asterisks in the text."""
+    if not _BR_RE.search(cell):
+        return cell
+    cell = re.sub(
+        r"\*\*(.+?)\*\*",
+        lambda m: "<br>".join(f"**{t}**" if t else "" for t in _BR_RE.split(m.group(1))),
+        cell,
+    )
+    return _BR_RE.sub("\n", cell)
+
+
+def _take_note_lines(lines: list[str], i: int) -> tuple[str | None, int]:
+    """The 주)/출처)/자료) lines from ``lines[i]`` on, one blank line allowed before
+    each (#14), and the index after the last one."""
+    notes: list[str] = []
+    while True:
+        j = i + 1 if i < len(lines) and not lines[i].strip() else i
+        if j >= len(lines) or not _NOTE_RE.match(lines[j]):
+            return "\n".join(notes) or None, i
+        notes.append(lines[j].strip())
+        i = j + 1
+
+
 def _delimiter_aligns(line: str) -> list[str] | None:
     """Return per-column alignments if *line* is a GFM table delimiter, else None."""
     cells = _split_table_row(line)
@@ -602,6 +653,7 @@ def _resolve_cross_refs(
         elif isinstance(b, TableBlock):
             b.caption = resolve(b.caption)
             b.note = resolve(b.note)
+            b.unit = resolve(b.unit)
             b.rows = [[resolve(c) or "" for c in r] for r in b.rows]
         else:
             b.text = resolve(b.text) or b.text
@@ -643,14 +695,20 @@ def _bullet_render_text(block: Block, role: str, info) -> str:
 
     A BULLET-defined style renders its glyph itself. A plain style laddered as
     ``AI:BULLET_n`` (glyph-named manual bullet head — JI 관행) carries its marker
-    as literal text, so the glyph from the style name is re-supplied here.
+    as literal text, so the glyph from the style name is re-supplied here. A plain
+    style with no glyph in its name gets "-" from level 2 down (#14): house briefs
+    type it by hand, and without it the item reads as a paragraph of level 1.
     """
     if block.kind != "bullet" or not role.startswith("BULLET_"):
         return block.text
     if info is None or info.heading_type != "NONE":
         return block.text
     glyph = bullet_glyph_name(info.name)
-    return f"{glyph} {block.text}" if glyph else block.text
+    if glyph is None and int(role.rsplit("_", 1)[1]) >= 2:
+        glyph = "-"
+    if not glyph or block.text.startswith(f"{glyph} "):  # typed by hand / extracted
+        return block.text
+    return f"{glyph} {block.text}"
 
 
 def parse_markdown(
@@ -666,8 +724,8 @@ def parse_markdown(
     (header row + ``|---|`` delimiter + body rows) become :class:`TableBlock`.
 
     An image on a line of its own (``![alt](path){#fig_X}``) becomes a
-    :class:`FigureBlock`; the 주)/출처)/자료) lines directly under it are its note
-    (they go in the figure's lower cell, like a table's note row).
+    :class:`FigureBlock`; the 주)/출처)/자료) lines under it are its note (they go in
+    the figure's lower cell, like a table's note row).
     """
     markdown = mask_escapes(markdown, math=math)
     markdown = _HTML_COMMENT_RE.sub("", markdown)
@@ -684,14 +742,31 @@ def parse_markdown(
         pending_blanks = 0
         blocks.append(block)
 
-    last_para_lines: list[str] = []  # physical lines of the most recent paragraph
-
     def flush() -> None:
-        nonlocal last_para_lines
         if para:
-            last_para_lines = list(para)
-            emit(Block("paragraph", 0, " ".join(para)))
+            emit(Block("paragraph", 0, " ".join(para), src_lines=list(para)))
             para.clear()
+
+    def pop_line_above(accept) -> str | None:
+        """Take the physical line right above (one blank line allowed) if *accept*
+        likes it; prose lines above it in the same paragraph stay a paragraph."""
+        nonlocal pending_blanks
+        if para:
+            return para.pop().strip() if accept(para[-1]) else None
+        prev = blocks[-1] if blocks else None
+        if (
+            not isinstance(prev, Block) or prev.kind != "paragraph"
+            or pending_blanks > 1 or not accept(prev.src_lines[-1])
+        ):
+            return None
+        line = prev.src_lines.pop().strip()
+        if prev.src_lines:
+            prev.text = " ".join(prev.src_lines)
+            pending_blanks = 0
+        else:
+            blocks.pop()
+            pending_blanks = prev.blank_before  # inherit the spacing above
+        return line
 
     bullet_re = _LITERAL_BULLET_RE if literal_bullets else _BULLET_RE
     lines = markdown.splitlines()
@@ -706,55 +781,30 @@ def parse_markdown(
         ):
             # caption = the line directly above the table; allow at most one blank
             # line between caption and table (common academic-Markdown style).
-            # Path 1: caption is the last line of the in-progress paragraph buffer.
-            # Path 2: caption was already emitted as its own paragraph (one blank
-            # line separated it from the table) — retract that paragraph.
             # A line ending in a full stop is a body sentence, not a title (#150):
             # it stays prose and the table goes captionless. 음슴체 body lines are
             # `*` bullets, never paragraph blocks, so they are not candidates at all.
-            caption = None
-            if para and _is_caption_line(para[-1]):
-                caption = para.pop().strip()
-            elif (
-                not para
-                and blocks
-                and isinstance(blocks[-1], Block)
-                and blocks[-1].kind == "paragraph"
-                and pending_blanks <= 1
-            ):
-                # as with no blank line, only the paragraph's last physical line is
-                # the candidate: prose lines above it stay a body paragraph
-                prev = blocks[-1]
-                lines_of_prev = (
-                    last_para_lines
-                    if last_para_lines and prev.text == " ".join(last_para_lines)
-                    else [prev.text]
-                )
-                if _is_caption_line(lines_of_prev[-1]):
-                    caption = lines_of_prev[-1].strip()
-                    if len(lines_of_prev) == 1:
-                        blocks.pop()
-                    else:
-                        prev.text = " ".join(lines_of_prev[:-1])
+            # A "(단위: …)" line on either side of the caption is the table's unit (#14).
+            unit = pop_line_above(_UNIT_RE.match)
+            caption = pop_line_above(_is_caption_line)
+            if unit is None:
+                unit = pop_line_above(_UNIT_RE.match)
             flush()
-            header = _split_table_row(line)
+            header = [_cell_breaks(c) for c in _split_table_row(line)]
             rows = [header]
             i += 2
             while i < len(lines) and "|" in lines[i] and lines[i].strip():
-                rows.append(_split_table_row(lines[i]))
+                rows.append([_cell_breaks(c) for c in _split_table_row(lines[i])])
                 i += 1
-            # note = consecutive 주)/출처)/자료) lines directly below the table
-            note_lines = []
-            while i < len(lines) and _NOTE_RE.match(lines[i]):
-                note_lines.append(lines[i].strip())
-                i += 1
+            note, i = _take_note_lines(lines, i)
             aligns += ["left"] * (len(header) - len(aligns))
             emit(
                 TableBlock(
                     rows=rows,
                     aligns=aligns[: len(header)],
                     caption=caption,
-                    note="\n".join(note_lines) or None,
+                    note=note,
+                    unit=unit,
                 )
             )
             continue
@@ -771,36 +821,15 @@ def parse_markdown(
             # line allowed) is its caption, not a body paragraph (#110) — like a
             # table's caption line. Looked at before the paragraph buffer is joined,
             # so prose around the caption line is never swallowed or missed.
-            cap_line = None
-            if para and FIGURE_FRAMING_RE.match(para[-1]):  # no blank line between
-                cap_line = para.pop()
-                flush()  # whatever prose came before the caption line
-            else:
-                flush()
-                prev = blocks[-1] if blocks else None
-                if (
-                    isinstance(prev, Block) and prev.kind == "paragraph"
-                    and pending_blanks <= 1 and last_para_lines
-                    and prev.text == " ".join(last_para_lines)
-                    and FIGURE_FRAMING_RE.match(last_para_lines[-1])
-                ):
-                    cap_line = last_para_lines[-1]
-                    if len(last_para_lines) == 1:
-                        blocks.pop()
-                        pending_blanks = prev.blank_before  # inherit the spacing above
-                    else:
-                        prev.text = " ".join(last_para_lines[:-1])
+            cap_line = pop_line_above(FIGURE_FRAMING_RE.match)
+            flush()  # whatever prose came before the caption line
             if cap_line is not None:
                 fig.caption = FIGURE_FRAMING_RE.sub("", cap_line, count=1).strip()
             # consecutive image lines (no blank between) are one figure (#96)
             while i < len(lines) and (nxt := parse_figure_line(lines[i])) is not None:
                 fig.absorb(nxt)
                 i += 1
-            note_lines = []
-            while i < len(lines) and _NOTE_RE.match(lines[i]):
-                note_lines.append(lines[i].strip())
-                i += 1
-            fig.note = "\n".join(note_lines) or None
+            fig.note, i = _take_note_lines(lines, i)
             emit(fig)
             continue
         if not line.strip():
@@ -1654,6 +1683,24 @@ def _title_box_sized(
     return box, need
 
 
+def _write_lines(first_p, lines: list[str], char, text_writer=None) -> None:
+    """Write *lines* into a cell, one paragraph each: the (emptied) first paragraph,
+    then bare copies of it, so every line keeps its style and paragraph shape."""
+    paras = [first_p]
+    for _ in lines[1:]:
+        extra = copy.deepcopy(first_p.element)
+        for child in list(extra):
+            extra.remove(child)
+        extra.set("id", "0")
+        paras[-1].element.addnext(extra)
+        paras.append(_CaptionParaAdapter(extra))
+    for para, line in zip(paras, lines, strict=True):
+        if text_writer is not None:  # resolves [^id] footnote references
+            text_writer(para, plain_text(line), char, char)
+        else:
+            para.add_run(unmask_escapes(plain_text(line)), char_pr_id_ref=char)
+
+
 def _style_cell(
     cell, zone: Zone, col: int, ncols: int, text: str, text_writer=None,
     *, para_resolver=None,
@@ -1682,10 +1729,7 @@ def _style_cell(
     cp.clear_text()
     # cell text is plain (no inline-bold variant): ensure_run_style ignores the cell
     # base size and would blow up the font, so cells keep their content char style.
-    if text_writer is not None:  # resolves [^id] footnote references in the cell
-        text_writer(cp, plain_text(text), zone.char, zone.char)
-    else:
-        cp.add_run(unmask_escapes(plain_text(text)), char_pr_id_ref=zone.char)
+    _write_lines(cp, text.split("\n"), zone.char, text_writer)
 
 
 #: cell padding of every table write/build makes: python-hwpx 2.11's add_table wrote
@@ -1886,10 +1930,10 @@ def _grow_rows_for_content(table_el, row_texts: list[list[str]]) -> None:
     ``seed × max_lines``. Hangul still reconciles the exact height on open; this just
     keeps the deterministic preview honest and bounds any over-estimate to whole lines.
 
-    *row_texts* is aligned with the table's ``<hp:tr>`` rows (data rows, then the
-    merged note row as a one-cell list). Length is measured on the **rendered** text
-    (:func:`plain_text` — ``**``/``*`` delimiters aren't drawn, so counting them would
-    push a fitting row onto a phantom extra line).
+    *row_texts* is aligned with the table's ``<hp:tr>`` data rows; the merged note
+    row after them has its own measure (:func:`_grow_note_row`). Length is measured on
+    the **rendered** text (:func:`plain_text` — ``**``/``*`` delimiters aren't drawn, so
+    counting them would push a fitting row onto a phantom extra line).
     """
     rows = table_el.findall(f"{{{_HP}}}tr")
     for tr, texts in zip(rows, row_texts, strict=False):
@@ -1924,6 +1968,24 @@ def _grow_rows_for_content(table_el, row_texts: list[list[str]]) -> None:
                 sz = tc.find(f"{{{_HP}}}cellSz")
                 if sz is not None and sz.get("height", "0").isdigit():
                     sz.set("height", str(int(sz.get("height")) * max_lines))
+
+
+def _grow_note_row(tc, note: str, glyph: int) -> None:
+    """Grow a table's note row past its one-line height for *note*'s further lines,
+    and clear it of the table's bottom rule.
+
+    Measured in the note's own letters (*glyph*, HWPUNIT), which are smaller than the
+    body's: Hangul takes the stored height as a minimum, so an over-estimate shows as
+    a blank band under the note. Cell paragraphs are set at 140% line spacing at most.
+    """
+    sz = tc.find(f"{{{_HP}}}cellSz")
+    if sz is None:
+        return
+    em_per_line = max(1.0, int(sz.get("width", "0")) / glyph)
+    text = _FOOTNOTE_REF_RE.sub("¹", rendered_text(plain_text(note)))
+    lines = sum(_wrapped_lines(seg, em_per_line) for seg in text.split("\n"))
+    height = int(sz.get("height", "0") or 0) + (lines - 1) * int(glyph * 1.4) + _note_gap(tc)
+    sz.set("height", str(height))
 
 
 def _caption_extent(table_el) -> int:
@@ -1994,7 +2056,7 @@ def _is_summary_box(block) -> bool:
     return (
         isinstance(block, TableBlock)
         and block.n_rows == 1 and block.n_cols == 1
-        and not block.caption and not block.note
+        and not block.caption and not block.note and not block.unit
     )
 
 
@@ -2049,15 +2111,15 @@ def _build_summary_box(
     if body_style is not None:
         cp.style_id_ref = body_style
     cp.clear_text()
-    if text_writer is not None:
-        text_writer(cp, plain_text(text), body_char, body_char)
-    else:
-        cp.add_run(unmask_escapes(plain_text(text)), char_pr_id_ref=body_char)
+    _write_lines(cp, text.split("\n"), body_char, text_writer)
     # width = text column; height = wrapped lines × (font × 150%) + cell margins
     height_of = _char_height_lookup(doc)
     font = height_of(body_char) or 1000
     inner = tw - 2 * 510 - 2 * 283
-    lines = _wrapped_lines(rendered_text(plain_text(text)), max(1.0, inner / font))
+    lines = sum(
+        _wrapped_lines(seg, max(1.0, inner / font))
+        for seg in rendered_text(plain_text(text)).split("\n")
+    )
     h = lines * int(font * 1.5) + 2 * 141
     sz = tel.find(f"{{{_HP}}}sz")
     if sz is not None:
@@ -2157,7 +2219,7 @@ def _build_table(
                 sz.set("width", str(total_w))
             for extra in tcs[1:]:
                 note_tr.remove(extra)
-        note_text = block.note.replace("\n", "  ") if block.note else ""
+        note_text = block.note or ""  # one paragraph per line (#14)
         _style_cell(
             table.cell(note_r, 0), fmt.note, 0, 1, note_text, text_writer,
             para_resolver=para_resolver,
@@ -2165,7 +2227,7 @@ def _build_table(
         # a populated note row needs real height: the reference's (empty) note row
         # often stores height 0, which rhwp would draw as a clipped zero-height row
         note_sz = table.cell(note_r, 0).element.find(f"{{{_HP}}}cellSz")
-        seed = fmt.body.height if fmt is not None else None
+        seed = fmt.body.height
         if (
             note_text and note_sz is not None and seed
             and int(note_sz.get("height", "0") or 0) <= 0
@@ -2222,9 +2284,12 @@ def _build_table(
     # grow multi-line rows off the tight seed (rhwp doesn't auto-grow), then set the
     # table box to rows + caption — after the caption is attached, so it's counted
     row_texts = [list(r) for r in data_rows]
-    if has_note:
-        row_texts.append([block.note.replace("\n", "  ") if block.note else ""])
     _grow_rows_for_content(table.element, row_texts)
+    if has_note and block.note:
+        _grow_note_row(
+            table.cell(total_rows - 1, 0).element, block.note,
+            _char_height_lookup(doc)(fmt.note.char) or CHAR_W,
+        )
     _fit_table_height(table.element)
     return table
 
@@ -2313,11 +2378,14 @@ def _figure_caption(
     return cap
 
 
-_FIGURE_NOTE_GAP = 500  # HWPUNIT (5pt) between the picture and a top-aligned note
+_NOTE_GAP = 500  # HWPUNIT (5pt) between the picture and a top-aligned note
 
 
-def _figure_note_gap(tc) -> int:
-    """Give a top-aligned figure note cell a real top margin; return it (#130).
+def _note_gap(tc) -> int:
+    """Give a top-aligned note cell a real top margin; return it (#130).
+
+    For a figure's note and a table's note row alike (#14): in the latter the glyph
+    tops ran into the table's bottom rule.
 
     The note row borrows the reference table's note zone. In the bundled template
     that zone is ``vertAlign="TOP"`` with ``cellMargin`` 500 — but its cells are
@@ -2329,7 +2397,7 @@ def _figure_note_gap(tc) -> int:
 
     The cell gets ``hasMargin="1"`` with only a top margin — left/right/bottom stay
     0 like the table's, so the note keeps its horizontal position. The template's
-    own top margin is used when it is a real value, else :data:`_FIGURE_NOTE_GAP`.
+    own top margin is used when it is a real value, else :data:`_NOTE_GAP`.
     """
     sub = tc.find(f"{{{_HP}}}subList")
     if sub is None or sub.get("vertAlign") != "TOP":
@@ -2341,7 +2409,7 @@ def _figure_note_gap(tc) -> int:
         top = int(mg.get("top", ""))
     except ValueError:
         top = -1
-    gap = top if 0 < top < 2**31 else _FIGURE_NOTE_GAP
+    gap = top if 0 < top < 2**31 else _NOTE_GAP
     for k in ("left", "right", "bottom"):
         mg.set(k, "0")
     mg.set("top", str(gap))
@@ -2435,23 +2503,11 @@ def _build_figure(
         zone.style, zone.para, zone.char = body_style, body_para, body_char
     lines = fig.note.split("\n") if fig.note else [""]
     note_cell = table.cell(1, 0)
-    _style_cell(note_cell, zone, 0, 1, lines[0], text_writer)
-    first_p = note_cell.paragraphs[0].element
-    for line in lines[1:]:
-        extra = copy.deepcopy(first_p)
-        for child in list(extra):
-            extra.remove(child)
-        extra.set("id", "0")
-        first_p.getparent().append(extra)
-        adapter = _CaptionParaAdapter(extra)
-        if text_writer is not None:
-            text_writer(adapter, plain_text(line), zone.char, zone.char)
-        else:
-            adapter.add_run(plain_text(line), char_pr_id_ref=zone.char)
+    _style_cell(note_cell, zone, 0, 1, fig.note or "", text_writer)
     note_sz = note_cell.element.find(f"{{{_HP}}}cellSz")
     seed = zone.height if zone.height and int(zone.height or 0) > 0 else None
     seed_h = int(seed) if seed else int(CHAR_W * 1.6)
-    seed_h += _figure_note_gap(note_cell.element)
+    seed_h += _note_gap(note_cell.element)
     if note_sz is not None:
         note_sz.set("height", str(seed_h))
     for tc in tel.iter(f"{{{_HP}}}tc"):
@@ -2493,7 +2549,7 @@ def _build_figure(
         page_h = body_height(section)
         max_h = _figure_max_height(page_h, tel)
         gap = 400 if len(loaded) > 1 else 0  # HWPUNIT between neighbours
-        avail = tw - gap * (len(loaded) - 1)
+        avail = min(tw - gap * (len(loaded) - 1), fig.fit_width(tw))
         # common height h: sum(px_w_i * h / px_h_i) <= avail
         inv = sum(img.px_w / img.px_h for _, _, img in loaded)
         pic_h = int(avail / inv)
@@ -3024,6 +3080,7 @@ def fill_from_markdown(
     lead_chapter: str | None = None,
     caption_box: bool = True,
     table_numbering: str | None = None,
+    warn_repeated_footnotes: bool = True,
 ) -> AuthorResult:
     """Fill a template from Markdown, styled with its own outline styles.
 
@@ -3340,6 +3397,7 @@ def fill_from_markdown(
                 emit_text(para, text[last : m.start()], char)
             _emit_footnote(para, fn_defs[fid], ref_char)
             fn_used.add(fid)
+            result.footnote_uses[(fid, fn_defs[fid])] += 1
             last = m.end()
         if last < len(text) or last == 0:
             emit_text(para, text[last:], char)
@@ -3438,6 +3496,19 @@ def fill_from_markdown(
         )
         return not hugging
 
+    side_para_cache: dict[str, str] = {}
+
+    def _emit_table_side_line(text: str, align: str, char, *, keep: bool = False) -> None:
+        """A small line of its own above/below a table: its unit, or a note line."""
+        para = _add_paragraph(
+            target_section, "", style_id_ref=body_style, include_run=False,
+            para_pr_id_ref=aligned_para_pr(
+                doc, body_para, side_para_cache, align, keep_with_next=keep
+            ),
+        )
+        write_text(para, plain_text(text), char, char)
+        place(para.element)
+
     def _emit_heading_gap(cur: Block) -> None:
         h_style = resolve(cur)[0] or body_style  # the heading's own style id
         h_char = doc.styles.get(h_style).char_pr_id_ref if h_style is not None else None
@@ -3487,6 +3558,8 @@ def fill_from_markdown(
                     _wrapped_lines(plain_text(block.text), body_em) if body_em else 1
                 )
             else:  # a table / figure / equation
+                if isinstance(block, TableBlock) and block.unit:
+                    h2_used += body_pitch
                 if (
                     isinstance(block, TableBlock) and block.caption
                     and title_box_proto is not None and h2_used < h2_need
@@ -3502,7 +3575,8 @@ def fill_from_markdown(
                     h2_used = h2_need
                 if isinstance(block, TableBlock):
                     # rows of one body line each (a floor: cells may wrap), + note row
-                    h2_used += body_pitch * (block.n_rows + (1 if block.note else 0))
+                    notes = len(block.note.split("\n")) if block.note else 0
+                    h2_used += body_pitch * (block.n_rows + notes)
                 elif isinstance(block, FigureBlock):
                     h2_used = float("inf")  # a picture is taller than any section title
                 else:  # a display equation: about two body lines
@@ -3569,6 +3643,13 @@ def fill_from_markdown(
             continue
 
         if isinstance(block, TableBlock):
+            # the unit and (without a note row in the format) the notes are set in the
+            # letters of the table's cells, smaller than the body's (#14)
+            side_char = table_fmt.body.char if table_fmt is not None else None
+            if side_char is None and body_style is not None:
+                side_char = doc.styles.get(body_style).char_pr_id_ref
+            if block.unit:
+                _emit_table_side_line(block.unit, "RIGHT", side_char, keep=True)
             table = _build_table(
                 doc, target_section, block, table_fmt, body_style, body_para,
                 ref_element_copy, chapter_label(), equal_columns=equal_columns,
@@ -3580,6 +3661,9 @@ def fill_from_markdown(
                 title_box=title_box_proto,
             )
             place(table.paragraph.element)
+            if block.note and (table_fmt is None or table_fmt.note is None):
+                for line in block.note.split("\n"):
+                    _emit_table_side_line(line, "LEFT", side_char)
             result.placed += 1
             continue
 
@@ -3728,6 +3812,9 @@ def fill_from_markdown(
             + ", ".join(f"[^{f}]" for f in unused)
         )
 
+    if warn_repeated_footnotes:
+        result.warnings += _repeated_footnotes_warning(result.footnote_uses)
+
     if marker is not None:
         # if the marker paragraph opens its 구역 (carries <hp:secPr>), move that
         # secPr-bearing run onto the first authored paragraph before deleting the
@@ -3840,7 +3927,9 @@ def fill_sections(
                 lead_chapter=(lead_chapters or {}).get(token),
                 caption_box=caption_box,
                 table_numbering=table_numbering,
+                warn_repeated_footnotes=False,  # counted over all parts below
             )
+            agg.footnote_uses += res.footnote_uses
             agg.placed += res.placed
             agg.figures += res.figures
             agg.links += res.links
@@ -3853,6 +3942,7 @@ def fill_sections(
             src = dest
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+    agg.warnings += _repeated_footnotes_warning(agg.footnote_uses)
     # consume markers for parts that weren't supplied, so no literal {{x}} survives
     doc = _det.open_document(str(final_out))
     n = _strip_unfilled_markers(doc)

@@ -165,3 +165,31 @@ def test_failed_render_leaves_the_file_alone(tmp_path: Path) -> None:
         out, render=lambda *a, **k: SimpleNamespace(ok=False, backend="", stderr="한글 없음")
     )
     assert not res.pages and "한글 없음" in res.warnings[0] and out.read_bytes() == before
+
+
+def test_summary_box_is_set_in_the_table_letters(tmp_path: Path) -> None:
+    """#17: not in the template's untouched 바탕글 (함초롬바탕)."""
+    (tmp_path / "b.md").write_text(
+        "# Ⅰ. 하나\n\n| 가상 요약 문장임<br>둘째 문단임 |\n|---|\n\n- 본문\n", encoding="utf-8"
+    )
+    out = tmp_path / "o.hwpx"
+    (tmp_path / "m.json").write_text(json.dumps(
+        {"template": str(BRIEF), "parts": {"body": "b.md"}, "output": str(out)}
+    ), encoding="utf-8")
+    build_report(tmp_path / "m.json")
+    hh = "{http://www.hancom.co.kr/hwpml/2011/head}"
+    with zipfile.ZipFile(out) as z:
+        header = _root(z, "Contents/header.xml")
+        box = next(_root(z, "Contents/section0.xml").iter(f"{HP}tbl"))
+    fonts = {
+        f.get("id"): f.get("face")
+        for face in header.iter(f"{hh}fontface") if face.get("lang") == "HANGUL" for f in face
+    }
+    paras = [p for p in box.iter(f"{HP}p") if _text(p).strip()]
+    assert len(paras) == 2
+    for p in paras:
+        char = header.find(f".//{hh}charPr[@id='{p.find(f'{HP}run').get('charPrIDRef')}']")
+        para = header.find(f".//{hh}paraPr[@id='{p.get('paraPrIDRef')}']")
+        assert fonts[char.find(f"{hh}fontRef").get("hangul")].startswith("Noto Sans KR")
+        assert char.get("height") == "900"
+        assert para.find(f"{hh}align").get("horizontal") == "JUSTIFY"

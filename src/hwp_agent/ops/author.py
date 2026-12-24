@@ -2217,14 +2217,14 @@ def _is_summary_box(block) -> bool:
 
 def _build_summary_box(
     doc, section, block: TableBlock, *, body_style, body_para, body_char,
-    text_writer=None,
+    cell_para=None, text_writer=None,
 ):
     """A one-cell box for the first chunk of an issue brief (#91).
 
     Format values come from a published brief: a thin (0.12 mm) black frame, the table
     as wide as the text column and anchored as a character (``treatAsChar``), 283
     outer margins, cell margins 510 left/right and 141 top/bottom, the text centred
-    vertically in the BODY style. It has no caption, so it is numbered ``NONE`` and
+    vertically in the BODY style, or in *cell_para* / *body_char*. It has no caption, so it is numbered ``NONE`` and
     stays out of 표 차례 (#101). Its height is estimated from the wrapped line count;
     Hangul re-flows on open.
     """
@@ -2265,17 +2265,19 @@ def _build_summary_box(
     cp = cell.paragraphs[0]
     if body_style is not None:
         cp.style_id_ref = body_style
+    if cell_para is not None:
+        cp.para_pr_id_ref = cell_para
     cp.clear_text()
     _write_lines(cp, text.split("\n"), body_char, text_writer)
-    # width = text column; height = wrapped lines × (font × 150%) + cell margins
-    height_of = _char_height_lookup(doc)
-    font = height_of(body_char) or 1000
-    inner = tw - 2 * 510 - 2 * 283
+    # width = text column; height = wrapped lines at the paragraph's pitch + cell margins
+    letter = _char_height_lookup(doc)(body_char) or 1000
+    glyph = _glyph_width_lookup(doc)(body_char)
+    inner = tw - 2 * 510
     lines = sum(
-        _wrapped_lines(seg, max(1.0, inner / font))
-        for seg in rendered_text(plain_text(text)).split("\n")
+        max(1, wrapped_lines(words, ceil(_text_em(" ") * glyph), inner))
+        for words in _word_widths(text, glyph)
     )
-    h = lines * int(font * 1.5) + 2 * 141
+    h = lines * _line_pitch(doc, cp.element.get("paraPrIDRef"), letter) + 2 * 141
     sz = tel.find(f"{{{_HP}}}sz")
     if sz is not None:
         sz.set("width", str(tw))
@@ -3450,6 +3452,7 @@ def fill_from_markdown(
     outline_cache: dict[tuple[str, int], str] = {}
     cell_para_cache: dict[str, str] = {}
     word_break_cache: dict[str, str] = {}
+    box_align_cache: dict[str, str] = {}
     outline_numbering_id: str | None = None
     outline_tried = False
 
@@ -3807,10 +3810,20 @@ def fill_from_markdown(
             continue
 
         if _is_summary_box(block):
+            box_para = None
+            box_char = doc.styles.get(body_style).char_pr_id_ref if body_style else None
+            if h2_box_proto is not None and table_fmt is not None and table_fmt.body.char:
+                # the issue brief: its BODY style is the untouched 바탕글 (a serif), and
+                # the published box is set like a table's cells, justified (#17)
+                box_char = table_fmt.body.char
+                box_para = _word_break_para_pr(
+                    doc,
+                    aligned_para_pr(doc, table_fmt.body.para, box_align_cache, "JUSTIFY"),
+                    word_break_cache,
+                )
             table = _build_summary_box(
                 doc, target_section, block, body_style=body_style, body_para=body_para,
-                body_char=doc.styles.get(body_style).char_pr_id_ref if body_style else None,
-                text_writer=write_text,
+                body_char=box_char, cell_para=box_para, text_writer=write_text,
             )
             place(table.paragraph.element)
             result.placed += 1

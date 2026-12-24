@@ -1919,6 +1919,20 @@ def _text_width(section) -> int | None:
     return width if width > 0 else None
 
 
+#: how much narrower than the text column a table beside a title box is (0.07 mm)
+_BOX_TABLE_SLACK = 20
+
+
+def _beside_box_width(text_width: int) -> int:
+    """Width of a table sharing its paragraph with a title box (#15).
+
+    The box is anchored in front of the table, which is set as a character. Hangul
+    rounds the line down (34017 → 34016), so a table of the full column width did not
+    fit behind the anchor and went to a second line: a blank line above every table,
+    and at a page end the table moved on alone while its title and unit stayed."""
+    return text_width - _BOX_TABLE_SLACK
+
+
 def _fit_table_width(table_el, text_width: int) -> None:
     """Scale every cell width so each row fills *text_width*, preserving column ratios.
 
@@ -2340,6 +2354,8 @@ def _build_table(
     glyph_of = _glyph_width_lookup(doc)
     glyphs = [glyph_of(row_char(r)) for r in range(len(data_rows))]
     tw = _text_width(section)
+    if tw and title_box is not None and block.caption:
+        tw = _beside_box_width(tw)
     if tw:
         if equal_columns:
             _fit_table_width(table.element, tw)
@@ -2626,6 +2642,8 @@ def _build_figure(
     from lxml import etree
 
     tw = _text_width(section) or 42520
+    if title_box is not None:
+        tw = _beside_box_width(tw)
     nofill = borderless_fill(doc)
     table = _add_table(
         doc, 2, 1, section=section, border_fill_id_ref=nofill,

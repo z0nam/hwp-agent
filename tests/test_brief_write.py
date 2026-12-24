@@ -107,6 +107,27 @@ def test_br_in_a_cell_starts_a_paragraph(tmp_path: Path) -> None:
     assert "첫 줄<br>둘째 줄<br>셋째" in extract_markdown(out)
 
 
+@pytest.mark.parametrize(
+    ("cell", "lines"),
+    [
+        ("*첫 줄<br>둘째 줄*", ["첫 줄", "둘째 줄"]),
+        ("**굵게<br>계속** 뒤<br>*기울임*", ["굵게", "계속 뒤", "기울임"]),
+        ("* 항목 하나<br>* 항목 둘", ["* 항목 하나", "* 항목 둘"]),
+    ],
+)
+def test_emphasis_across_a_br_leaves_no_asterisks(
+    tmp_path: Path, cell: str, lines: list[str]
+) -> None:
+    _, out = _write(tmp_path, f"| 구분 | 내용 |\n|---|---|\n| 가상 | {cell} |\n")
+    tc = _table(_root(out), "가상").findall(f"{HP}tr")[1].findall(f"{HP}tc")[1]
+    assert [_own_text(p) for p in tc.iter(f"{HP}p")] == lines
+
+
+def test_br_between_formulas_keeps_their_asterisks() -> None:
+    (table,) = parse_markdown("| 식 |\n|---|\n| $a*b$<br>$c*d$ |\n")
+    assert table.rows[1] == ["$a*b$\n$c*d$"]
+
+
 def test_br_in_the_summary_box(tmp_path: Path) -> None:
     _, out = _write(tmp_path, "| 가상 요약<br>둘째 줄 |\n|---|\n")
     tc = _table(_root(out), "가상 요약").find(f".//{HP}tc")

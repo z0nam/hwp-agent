@@ -513,16 +513,20 @@ def _split_table_row(line: str) -> list[str]:
 def _cell_breaks(cell: str) -> str:
     """*cell* with each ``<br>`` as a newline: one paragraph per line (#12).
 
-    A ``**bold**`` span across a break is closed and reopened, so the per-line
-    emphasis parser doesn't leave its asterisks in the text."""
+    A ``**bold**`` / ``*italic*`` span across a break is closed and reopened, so the
+    per-line emphasis parser doesn't leave its asterisks in the text. Math is opaque,
+    and ``* 항목<br>* 항목`` is a list typed in the cell, not emphasis."""
     if not _BR_RE.search(cell):
         return cell
-    cell = re.sub(
-        r"\*\*(.+?)\*\*",
-        lambda m: "<br>".join(f"**{t}**" if t else "" for t in _BR_RE.split(m.group(1))),
-        cell,
-    )
-    return _BR_RE.sub("\n", cell)
+    cell, spans = _mask_math(cell)
+
+    def reopen(m: re.Match) -> str:
+        mark, inner = ("**", m.group(1)) if m.group(1) is not None else ("*", m.group(2))
+        if inner != inner.strip():
+            return m.group(0)
+        return "<br>".join(f"{mark}{t}{mark}" if t else "" for t in _BR_RE.split(inner))
+
+    return _unmask_math(_BR_RE.sub("\n", _INLINE_RE.sub(reopen, cell)), spans)
 
 
 def _take_note_lines(lines: list[str], i: int) -> tuple[str | None, int]:
